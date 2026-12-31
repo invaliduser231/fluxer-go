@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.3.0
+
+The [upgrade guide](https://invaliduser231.github.io/fluxer-go/start/upgrading/) shows the breaking changes with code.
+
+Voice:
+
+- Calls on the new Fluxer voice server, next to LiveKit and behind the same API: QUIC media, resuming, quality limits, and end-to-end encryption (DAVE 2) in plain Go
+- Cameras, screen shares and watching streams with `StartVideo`, `StartStream` and `WatchStream`; `ReceiveVideo` receives them
+- `Track.ReadFrame` returns decrypted frames in order, `NewOggWriter` records them
+- Bots take part in encrypted LiveKit calls once `Session.Properties.E2EECapable` is set
+- Connections rejoin by themselves after a dropped network, a restarted voice server or a new gateway session, and open tracks continue
+- `PrivacyCode`, `VerificationCode`, `Options.IdentityKey`, `OnSpeaking`, `OnStats`, `LiveKitOnly`
+- Opus packets of other lengths than 20 ms are repacked for the Fluxer voice server, except 40 and 60 ms packets in speech mode
+
+REST:
+
+- Polls, soundboard sounds, stage instances, voice states, experiments and bot logout
+- Single bans, role member counts, self-assignable roles, role icons, reaction pages and media downloads with `OpenMedia`
+- Typed user profiles, badges and connections; OAuth2 guilds, roles, connections and authorization
+- `Null` in edit types sends fields as null
+- Instances report limits, badges, notices and voice origins
+- Constants for about 120 error codes, new message types, permissions, guild features and audit log actions
+
+Gateway and cache:
+
+- Events for polls, the soundboard, stages, Go Live streams, audit log entries, forum unreads, relationships and voice signals
+- Commands for Go Live streams, soundboard sounds, forum unreads and voice signals; `Subscribe` takes stage audiences and ordered member list updates
+- The cache keeps soundboard sounds, stage instances, stage counts and poll votes, also in Redis
+- `Session.Properties` describes the client in the identify
+
+Fixes:
+
+- Sessions with `Compress` work again; Fluxer rejects the window size used before
+- The pacer waits before connecting, so bots with many shards are no longer closed with 4003
+- Commands that an instance does not know no longer stop `Session.Run`
+- `JoinedArchivedThreads` paginates by thread ID
+- Titles, descriptions and spoiler flags of files in forum posts reach the server
+- `%` in audit log reasons is escaped
+- Searches report an index that is still being built instead of an empty result
+- Cached reactions and recipients no longer change copies that were handed out
+
+Breaking changes:
+
+- Voice needs Go 1.27. `Options.OnTrack` takes a `*voice.Track`, `OnDisconnect` an error, `OpusTrack` returns an `*AudioTrack` with `WriteOpus`, and `Room` and `Connector` no longer use LiveKit types. `*voice.LiveKitRoom` from `Conn.Room` gives access to the LiveKit SDK
+- A voice connection has one audio track at a time, a second one returns `voice.ErrBusy`
+- `CurrentUser` and `OAuth.User` return `*OwnUser`
+- `UserProfile` takes a `ProfileQuery`
+- `ModifyRolePositions` returns only an error
+- `JoinedArchivedThreads` takes a thread ID instead of a time
+- `CrosspostSource.Guild` is a `CrosspostGuild`, `TokenInfo.Username` is gone
+- `ThreadMembersUpdate.AddedMembers` is a `[]ThreadMemberListItem`, `PresenceUpdateBulk` is gone
+- `GuildSubscription.ThreadMemberLists` is a slice instead of a pointer
+- Close codes 4001, 4002 and 4005 end `Session.Run` only before `READY`, 4003 always reconnects
+- `state.Store` has three more methods: `SoundboardSounds`, `StageInstances` and `StageCounts`
+
 ## 0.2.0
 
 - Forwarding with `Client.Forward`, media-only forwards and `Message.MessageSnapshots`; messages also carry `Users` and call info
