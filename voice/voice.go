@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +18,8 @@ import (
 
 // Errors returned by Manager and Conn.
 var (
-	// ErrTimeout is returned by Manager.Join when no voice server grant arrives within
-	// Manager.Timeout.
+	// ErrTimeout is returned by Manager.Join and Conn.Move when no voice server grant
+	// arrives within Manager.Timeout.
 	ErrTimeout = errors.New("voice: no voice grant before timeout")
 	// ErrClosed is returned when the connection has already been closed.
 	ErrClosed = errors.New("voice: connection closed")
@@ -35,8 +37,8 @@ type Manager struct {
 	Gateway Gateway
 	// Connect joins the media room of a grant. When nil, the manager uses the function Connect.
 	Connect Connector
-	// Timeout is how long Join waits for a voice server grant. The default is 10
-	// seconds.
+	// Timeout is how long Join and Conn.Move wait for a voice server grant. The default
+	// is 10 seconds.
 	Timeout time.Duration
 
 	mu      sync.Mutex
@@ -155,6 +157,12 @@ func (m *Manager) request(ctx context.Context, c *Conn) (*fluxer.VoiceServerUpda
 	}()
 	cmd := c.state()
 	cmd.ConnectionID = ""
+	return m.negotiate(ctx, cmd, wait)
+}
+
+// negotiate sends a join or move and waits for the grant or the refusal. A place in the queue of a
+// stage sends it again.
+func (m *Manager) negotiate(ctx context.Context, cmd fluxer.VoiceStateCommand, wait <-chan result) (*fluxer.VoiceServerUpdate, error) {
 	timeout := cmp.Or(m.Timeout, 10*time.Second)
 	for {
 		if err := m.Gateway.UpdateVoiceState(ctx, cmd); err != nil {
@@ -191,14 +199,17 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// answer passes res to the join or move that is waiting under key.
 func (m *Manager) answer(key string, res result) {
 	m.mu.Lock()
-	wait := m.pending[key]
+	wait, c := m.pending[key], m.conns[key]
 	m.mu.Unlock()
-	if wait == nil {
-		return
+	if wait == nil && c != nil {
+		wait = c.moving()
 	}
-	offer(wait, res)
+	if wait != nil {
+		offer(wait, res)
+	}
 }
 
 // onReady renews the connections, because they belong to a gateway session that no longer exists.
@@ -247,10 +258,7 @@ func (m *Manager) onError(e *fluxer.GatewayError) {
 		return
 	}
 	m.mu.Lock()
-	keys := make([]string, 0, len(m.pending))
-	for key := range m.pending {
-		keys = append(keys, key)
-	}
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(m.pending)), maps.Keys(m.conns))
 	m.mu.Unlock()
 	for _, key := range keys {
 		m.answer(key, result{err: e})

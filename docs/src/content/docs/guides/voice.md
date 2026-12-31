@@ -33,7 +33,7 @@ if errors.As(err, &refused) && refused.Code == fluxer.VoiceChannelFull {
 }
 ```
 
-Without any answer from Fluxer, `Join` ends in `voice.ErrTimeout` after ten seconds, or after `manager.Timeout`.
+Without any answer from Fluxer, `Join` ends in `voice.ErrTimeout` after ten seconds, or after `manager.Timeout`. `conn.Move` returns the same errors, and the bot then stays in its channel.
 
 ## Playing audio
 

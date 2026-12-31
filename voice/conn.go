@@ -40,7 +40,7 @@ type Conn struct {
 	closed       bool
 	rejoin       bool
 	gen          int
-	moved        chan *fluxer.VoiceServerUpdate
+	moved        chan result
 }
 
 // GuildID returns the guild of the connection, or an empty string for a DM call.
@@ -214,9 +214,9 @@ func (c *Conn) regrant(e *fluxer.VoiceServerUpdate) {
 	c.mu.Lock()
 	moved := c.moved
 	c.mu.Unlock()
-	if moved != nil {
+	if moved != nil && e.Endpoint != "" {
 		select {
-		case moved <- e:
+		case moved <- result{grant: e}:
 			return
 		default:
 		}
@@ -277,14 +277,20 @@ func (c *Conn) SetDeaf(ctx context.Context, deaf bool) error {
 }
 
 // Move switches the connection to another channel and reconnects the media room
-// once the new grant arrives. It waits until ctx is done; Manager.Timeout does not
-// apply.
+// once the new grant arrives. It fails with the gateway error when the server refuses
+// the move and with ErrTimeout when no grant arrives within Manager.Timeout. The
+// connection then stays where it is, unless the grant arrives later. Only one move can
+// run at a time.
 func (c *Conn) Move(ctx context.Context, channelID string) error {
-	moved := make(chan *fluxer.VoiceServerUpdate, 1)
+	moved := make(chan result, 1)
 	c.mu.Lock()
-	if c.closed {
+	switch {
+	case c.closed:
 		c.mu.Unlock()
 		return ErrClosed
+	case c.moved != nil:
+		c.mu.Unlock()
+		return errors.New("voice: a move of this connection is already running")
 	}
 	c.moved = moved
 	c.mu.Unlock()
@@ -295,15 +301,17 @@ func (c *Conn) Move(ctx context.Context, channelID string) error {
 	}()
 	cmd := c.state()
 	cmd.ChannelID = channelID
-	if err := c.m.Gateway.UpdateVoiceState(ctx, cmd); err != nil {
+	grant, err := c.m.negotiate(ctx, cmd, moved)
+	if err != nil {
 		return err
 	}
-	select {
-	case grant := <-moved:
-		return c.connect(ctx, grant)
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return c.connect(ctx, grant)
+}
+
+func (c *Conn) moving() chan result {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.moved
 }
 
 // Leave closes the media room and tells the gateway to leave the channel. The Conn

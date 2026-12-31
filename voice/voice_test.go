@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,6 +195,56 @@ func TestJoinRefused(t *testing.T) {
 	}
 	if m.Conn("3") != nil {
 		t.Error("refused join left a connection")
+	}
+}
+
+func TestMoveRefused(t *testing.T) {
+	srv, m, rs := setup(t)
+	c := join(t, m, voice.Options{})
+	srv.RefuseNextVoice(fluxer.VoiceChannelFull)
+	err := c.Move(t.Context(), "32")
+	if ge, ok := errors.AsType[*fluxer.GatewayError](err); !ok || ge.Code != fluxer.VoiceChannelFull {
+		t.Errorf("got %v", err)
+	}
+	if c.ChannelID() != "31" || rs.count() != 1 || rs.at(0).gone() || m.Conn("3") != c {
+		t.Errorf("a refused move changed the connection: channel %s, %d rooms", c.ChannelID(), rs.count())
+	}
+	if err := c.Move(t.Context(), "32"); err != nil || c.ChannelID() != "32" {
+		t.Errorf("second move: %v, channel %s", err, c.ChannelID())
+	}
+}
+
+func TestMoveQueued(t *testing.T) {
+	srv, m, _ := setup(t)
+	c := join(t, m, voice.Options{})
+	srv.QueueNextVoice(20 * time.Millisecond)
+	if err := c.Move(t.Context(), "32"); err != nil || c.ChannelID() != "32" {
+		t.Errorf("got %v, channel %s", err, c.ChannelID())
+	}
+}
+
+// silent swallows voice commands, like Fluxer does with some it does not accept.
+type silent struct {
+	voice.Gateway
+	on atomic.Bool
+}
+
+func (s *silent) UpdateVoiceState(ctx context.Context, v fluxer.VoiceStateCommand) error {
+	if s.on.Load() {
+		return nil
+	}
+	return s.Gateway.UpdateVoiceState(ctx, v)
+}
+
+func TestMoveTimesOut(t *testing.T) {
+	_, m, _ := setup(t)
+	gw := &silent{Gateway: m.Gateway}
+	m.Gateway = gw
+	c := join(t, m, voice.Options{})
+	m.Timeout = 50 * time.Millisecond
+	gw.on.Store(true)
+	if err := c.Move(t.Context(), "32"); !errors.Is(err, voice.ErrTimeout) {
+		t.Errorf("got %v", err)
 	}
 }
 
