@@ -16,5 +16,3 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
-
-replace github.com/invaliduser231/fluxer-go => ../../
