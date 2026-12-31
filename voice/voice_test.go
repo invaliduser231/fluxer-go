@@ -1,10 +1,10 @@
 package voice_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,35 +12,75 @@ import (
 	"github.com/invaliduser231/fluxer-go"
 	"github.com/invaliduser231/fluxer-go/fluxertest"
 	"github.com/invaliduser231/fluxer-go/voice"
-	lksdk "github.com/livekit/server-sdk-go/v2"
 )
 
+type fakeWriter struct {
+	mu     sync.Mutex
+	wrote  [][]byte
+	closed bool
+}
+
+func (w *fakeWriter) WriteOpus(p []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.wrote = append(w.wrote, bytes.Clone(p))
+	return nil
+}
+
+func (w *fakeWriter) WriteFrame(p []byte) error { return w.WriteOpus(p) }
+func (w *fakeWriter) Pause() error              { return nil }
+
+func (w *fakeWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closed = true
+	return nil
+}
+
+func (w *fakeWriter) state() (int, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.wrote), w.closed
+}
+
 type fakeRoom struct {
-	mu           sync.Mutex
-	cb           *lksdk.RoomCallback
-	endpoint     string
-	token        string
-	published    []string
-	unpublished  int
-	disconnected bool
+	grant  voice.Grant
+	opts   voice.Options
+	closed func(error, bool)
+
+	mu     sync.Mutex
+	audio  []*fakeWriter
+	video  []*fakeWriter
+	kinds  []voice.Kind
+	exited bool
 }
 
-func (r *fakeRoom) Publish(track *lksdk.LocalTrack, opts lksdk.TrackPublicationOptions) (func() error, error) {
+func (r *fakeRoom) Audio(kind voice.Kind, _ string) (voice.AudioWriter, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.published = append(r.published, opts.Name)
-	return func() error {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.unpublished++
-		return nil
-	}, nil
+	w := &fakeWriter{}
+	r.audio, r.kinds = append(r.audio, w), append(r.kinds, kind)
+	return w, nil
 }
 
-func (r *fakeRoom) Disconnect() {
+func (r *fakeRoom) Video(kind voice.Kind, _ voice.VideoOptions) (voice.VideoWriter, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.disconnected = true
+	w := &fakeWriter{}
+	r.video, r.kinds = append(r.video, w), append(r.kinds, kind)
+	return w, nil
+}
+
+func (r *fakeRoom) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.exited = true
+}
+
+func (r *fakeRoom) gone() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.exited
 }
 
 type rooms struct {
@@ -48,18 +88,24 @@ type rooms struct {
 	all []*fakeRoom
 }
 
-func (rs *rooms) connect(ctx context.Context, endpoint, token string, cb *lksdk.RoomCallback, receive bool) (voice.Room, error) {
+func (rs *rooms) connect(_ context.Context, g voice.Grant, opts voice.Options, closed func(error, bool)) (voice.Room, error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	r := &fakeRoom{cb: cb, endpoint: endpoint, token: token}
+	r := &fakeRoom{grant: g, opts: opts, closed: closed}
 	rs.all = append(rs.all, r)
 	return r, nil
 }
 
-func (rs *rooms) last() *fakeRoom {
+func (rs *rooms) count() int {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	return rs.all[len(rs.all)-1]
+	return len(rs.all)
+}
+
+func (rs *rooms) at(i int) *fakeRoom {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.all[i]
 }
 
 func setup(t *testing.T) (*fluxertest.Server, *voice.Manager, *rooms) {
@@ -91,16 +137,22 @@ func setup(t *testing.T) (*fluxertest.Server, *voice.Manager, *rooms) {
 	return srv, m, rs
 }
 
-func TestJoinMoveLeave(t *testing.T) {
-	srv, m, rs := setup(t)
-	ctx := context.Background()
-	c, err := m.Join(ctx, "3", "31", voice.Options{SelfDeaf: true})
+func join(t *testing.T, m *voice.Manager, opts voice.Options) *voice.Conn {
+	t.Helper()
+	c, err := m.Join(t.Context(), "3", "31", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := rs.last()
-	if room.endpoint != "wss://livekit.example" || room.token != "voice-token-"+c.ConnectionID() || c.ChannelID() != "31" {
-		t.Errorf("room %+v, conn %s %s", room, c.ConnectionID(), c.ChannelID())
+	return c
+}
+
+func TestJoinMoveLeave(t *testing.T) {
+	srv, m, rs := setup(t)
+	ctx := t.Context()
+	c := join(t, m, voice.Options{SelfDeaf: true})
+	g := rs.at(0).grant
+	if g.Endpoint != "wss://livekit.example" || g.Token != "voice-token-"+c.ConnectionID() || g.UserID == "" || c.ChannelID() != "31" {
+		t.Errorf("grant %+v, conn %s %s", g, c.ConnectionID(), c.ChannelID())
 	}
 	if again, err := m.Join(ctx, "3", "31", voice.Options{}); err != nil || again != c {
 		t.Errorf("second join gave %v, %v", again, err)
@@ -117,15 +169,15 @@ func TestJoinMoveLeave(t *testing.T) {
 	if err := c.Move(ctx, "32"); err != nil {
 		t.Fatal(err)
 	}
-	if c.ChannelID() != "32" || len(rs.all) != 2 || !rs.all[0].disconnected {
-		t.Errorf("after move: channel %s, %d rooms", c.ChannelID(), len(rs.all))
+	if c.ChannelID() != "32" || rs.count() != 2 || !rs.at(0).gone() {
+		t.Errorf("after move: channel %s, %d rooms", c.ChannelID(), rs.count())
 	}
 
 	if err := c.Leave(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "leave", func() bool { return len(srv.VoiceStates()) == 0 })
-	if !rs.last().disconnected || m.Conn("3") != nil {
+	if !rs.at(1).gone() || m.Conn("3") != nil {
 		t.Error("connection kept after leaving")
 	}
 	if err := c.Move(ctx, "31"); !errors.Is(err, voice.ErrClosed) {
@@ -136,9 +188,8 @@ func TestJoinMoveLeave(t *testing.T) {
 func TestJoinRefused(t *testing.T) {
 	srv, m, _ := setup(t)
 	srv.RefuseNextVoice(fluxer.VoiceChannelFull)
-	_, err := m.Join(context.Background(), "3", "31", voice.Options{})
-	var ge *fluxer.GatewayError
-	if !errors.As(err, &ge) || ge.Code != fluxer.VoiceChannelFull {
+	_, err := m.Join(t.Context(), "3", "31", voice.Options{})
+	if ge, ok := errors.AsType[*fluxer.GatewayError](err); !ok || ge.Code != fluxer.VoiceChannelFull {
 		t.Errorf("got %v", err)
 	}
 	if m.Conn("3") != nil {
@@ -146,53 +197,128 @@ func TestJoinRefused(t *testing.T) {
 	}
 }
 
-func TestPlayPublishesAndStops(t *testing.T) {
-	_, m, rs := setup(t)
-	c, err := m.Join(context.Background(), "3", "31", voice.Options{})
+func oggStream(t *testing.T, packets int) io.ReadCloser {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := voice.NewOggWriter(&buf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	err = c.Play(ctx, io.NopCloser(strings.NewReader("not really ogg")))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("got %v", err)
+	for i := range packets {
+		if err := w.WriteOpus([]byte{31 << 3, byte(i)}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	room := rs.last()
-	if len(room.published) != 1 || room.published[0] != "audio" || room.unpublished != 1 {
-		t.Errorf("room %+v", room)
-	}
-	track, stop, err := c.OpusTrack("music")
-	if err != nil || track == nil {
+	return io.NopCloser(&buf)
+}
+
+func TestPlayKeepsThePace(t *testing.T) {
+	_, m, rs := setup(t)
+	c := join(t, m, voice.Options{})
+	start := time.Now()
+	if err := c.Play(t.Context(), oggStream(t, 11)); err != nil {
 		t.Fatal(err)
 	}
-	if err := stop(); err != nil || room.unpublished != 2 {
-		t.Errorf("got %v, %d", err, room.unpublished)
+	if took := time.Since(start); took < 200*time.Millisecond || took > 600*time.Millisecond {
+		t.Errorf("220 ms of audio took %s", took)
+	}
+	if n, closed := rs.at(0).audio[0].state(); n != 11 || !closed {
+		t.Errorf("%d packets, closed %v", n, closed)
+	}
+
+	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	if err := c.Play(ctx, oggStream(t, 500)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+	if err := c.Play(t.Context(), io.NopCloser(bytes.NewReader(make([]byte, 100)))); err == nil {
+		t.Error("played something that is not ogg")
 	}
 }
 
-func TestDroppedRoomIsReported(t *testing.T) {
+func TestTracksFollowTheConnection(t *testing.T) {
 	_, m, rs := setup(t)
-	var mu sync.Mutex
-	var reasons []string
-	c, err := m.Join(context.Background(), "3", "31", voice.Options{OnDisconnect: func(reason string) {
-		mu.Lock()
-		reasons = append(reasons, reason)
-		mu.Unlock()
-	}})
+	c := join(t, m, voice.Options{})
+	track, err := c.OpusTrack("music")
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := rs.last()
-	if err := c.Move(context.Background(), "32"); err != nil {
+	if _, err := c.OpusTrack("more"); !errors.Is(err, voice.ErrBusy) {
+		t.Errorf("got %v for a second track", err)
+	}
+	asked := 0
+	camera, err := c.StartVideo(t.Context(), voice.VideoOptions{Codec: voice.H264, OnKeyframeRequest: func() { asked++ }})
+	if err != nil {
 		t.Fatal(err)
 	}
-	first.cb.OnDisconnectedWithReason(lksdk.LeaveRequested)
-	rs.last().cb.OnDisconnectedWithReason(lksdk.RoomClosed)
-	mu.Lock()
-	defer mu.Unlock()
-	if len(reasons) != 1 || reasons[0] != string(lksdk.RoomClosed) {
-		t.Errorf("got %q", reasons)
+	if err := c.Move(t.Context(), "32"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(track.WriteOpus([]byte{31 << 3, 1}), camera.WriteFrame([]byte{1})); err != nil {
+		t.Fatal(err)
+	}
+	second := rs.at(1)
+	if a, _ := second.audio[0].state(); a != 1 {
+		t.Error("audio did not reach the new room")
+	}
+	if v, _ := second.video[0].state(); v != 1 || asked != 1 {
+		t.Errorf("video did not reach the new room, %d keyframe requests", asked)
+	}
+	if err := errors.Join(track.Close(), camera.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := track.WriteOpus([]byte{31 << 3, 1}); !errors.Is(err, voice.ErrClosed) {
+		t.Errorf("got %v after close", err)
+	}
+}
+
+func TestRejoinsAfterADrop(t *testing.T) {
+	defer voice.SetGrantGrace(20 * time.Millisecond)()
+	srv, m, rs := setup(t)
+	lost := make(chan error, 1)
+	c := join(t, m, voice.Options{SelfMute: true, OnDisconnect: func(err error) { lost <- err }})
+	first := c.ConnectionID()
+	track, err := c.OpusTrack("music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.at(0).closed(errors.New("gone"), true)
+	waitFor(t, "a new room", func() bool { return rs.count() == 2 && c.Room() == voice.Room(rs.at(1)) })
+	if c.ConnectionID() == first || m.Conn("3") != c {
+		t.Errorf("connection %s after %s", c.ConnectionID(), first)
+	}
+	if err := track.WriteOpus([]byte{31 << 3, 1}); err != nil {
+		t.Fatal(err)
+	}
+	st := srv.VoiceStates()
+	if len(st) != 1 || !st[0].SelfMute || st[0].ConnectionID != c.ConnectionID() {
+		t.Errorf("voice states %+v", st)
+	}
+
+	rs.at(0).closed(errors.New("late"), false)
+	rs.at(1).closed(errors.New("removed"), false)
+	select {
+	case err := <-lost:
+		if err.Error() != "removed" {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("not reported")
+	}
+	if m.Conn("3") != nil {
+		t.Error("lost connection kept")
+	}
+}
+
+func TestRenewsWithANewSession(t *testing.T) {
+	defer voice.SetGrantGrace(20 * time.Millisecond)()
+	srv, m, rs := setup(t)
+	c := join(t, m, voice.Options{OnDisconnect: func(err error) { t.Errorf("lost: %v", err) }})
+	first := c.ConnectionID()
+	srv.InvalidateSessions()
+	waitFor(t, "a new room", func() bool { return rs.count() == 2 && c.Room() == voice.Room(rs.at(1)) })
+	if c.ConnectionID() == first || c.ConnectionID() == "" || m.Conn("3") != c || !rs.at(0).gone() {
+		t.Errorf("connection %q after %q, old room closed %v", c.ConnectionID(), first, rs.at(0).gone())
 	}
 }
 

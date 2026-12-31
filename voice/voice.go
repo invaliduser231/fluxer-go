@@ -3,14 +3,15 @@ package voice
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/invaliduser231/fluxer-go"
-	lksdk "github.com/livekit/server-sdk-go/v2"
-	"github.com/pion/webrtc/v4"
 )
 
 // Errors returned by Manager and Conn.
@@ -27,41 +28,12 @@ type Gateway interface {
 	UpdateVoiceState(ctx context.Context, v fluxer.VoiceStateCommand) error
 }
 
-// Room is a joined media room. The default implementation wraps a LiveKit room;
-// tests can provide their own through Manager.Connect.
-type Room interface {
-	// Publish publishes a local track and returns a function that unpublishes it.
-	Publish(track *lksdk.LocalTrack, opts lksdk.TrackPublicationOptions) (func() error, error)
-	// Disconnect leaves the room.
-	Disconnect()
-}
-
-// Connector joins the media room at endpoint with token. receive reports whether
-// remote tracks should be subscribed.
-type Connector func(ctx context.Context, endpoint, token string, cb *lksdk.RoomCallback, receive bool) (Room, error)
-
-// Options configures a connection made by Manager.Join.
-type Options struct {
-	// SelfMute joins with the bot muted.
-	SelfMute bool
-	// SelfDeaf joins with the bot deafened.
-	SelfDeaf bool
-	// OnTrack is called for every remote track the connection subscribes to, with the
-	// user ID taken from the participant identity. Remote tracks are only subscribed
-	// when OnTrack is set.
-	OnTrack func(userID string, track *webrtc.TrackRemote)
-	// OnDisconnect is called when the media room drops the connection. It is not called
-	// after Leave or Close, or for a room that a move has replaced.
-	OnDisconnect func(reason string)
-}
-
 // Manager joins voice channels and keeps one connection per guild, or per channel
-// for DM calls. It listens on a router for voice server updates, voice state updates
-// and VOICE_ gateway errors.
+// for DM calls. It listens on a router for the voice events of the session.
 type Manager struct {
 	// Gateway sends the voice state commands.
 	Gateway Gateway
-	// Connect joins the media room. When nil, the manager connects to LiveKit.
+	// Connect joins the media room of a grant. When nil, the manager uses the function Connect.
 	Connect Connector
 	// Timeout is how long Join waits for a voice server grant. The default is 10
 	// seconds.
@@ -70,23 +42,32 @@ type Manager struct {
 	mu      sync.Mutex
 	conns   map[string]*Conn
 	pending map[string]chan result
+	streams map[string]chan streamEvent
+	live    map[string]*Stream
 	remove  []func()
 }
 
 type result struct {
 	grant *fluxer.VoiceServerUpdate
+	retry time.Duration
 	err   error
 }
 
 // NewManager returns a manager that sends commands through gw and registers its
 // handlers on r. Close removes them again.
 func NewManager(gw Gateway, r *fluxer.Router) *Manager {
-	m := &Manager{Gateway: gw, conns: map[string]*Conn{}, pending: map[string]chan result{}}
+	m := &Manager{
+		Gateway: gw, conns: map[string]*Conn{}, pending: map[string]chan result{},
+		streams: map[string]chan streamEvent{}, live: map[string]*Stream{},
+	}
 	m.remove = []func(){
+		fluxer.On(r, m.onReady),
 		fluxer.On(r, m.onServer),
 		fluxer.On(r, m.onState),
 		fluxer.On(r, m.onError),
+		fluxer.On(r, m.onQueued),
 	}
+	m.remove = append(m.remove, m.streamHandlers(r)...)
 	return m
 }
 
@@ -140,42 +121,15 @@ func (m *Manager) Join(ctx context.Context, guildID, channelID string, opts Opti
 		}
 		return c, c.Move(ctx, channelID)
 	}
-	if _, busy := m.pending[key]; busy {
-		m.mu.Unlock()
-		return nil, errors.New("voice: a join for this guild is already running")
-	}
-	wait := make(chan result, 1)
-	m.pending[key] = wait
 	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		delete(m.pending, key)
-		m.mu.Unlock()
-	}()
-
-	cmd := fluxer.VoiceStateCommand{GuildID: guildID, ChannelID: channelID, SelfMute: opts.SelfMute, SelfDeaf: opts.SelfDeaf}
-	if err := m.Gateway.UpdateVoiceState(ctx, cmd); err != nil {
+	c := &Conn{m: m, key: key, guildID: guildID, channelID: channelID, opts: opts, selfMute: opts.SelfMute, selfDeaf: opts.SelfDeaf}
+	grant, err := m.request(ctx, c)
+	if err != nil {
 		return nil, err
 	}
-	timer := time.NewTimer(cmp.Or(m.Timeout, 10*time.Second))
-	defer timer.Stop()
-	var res result
-	select {
-	case res = <-wait:
-	case <-timer.C:
-		return nil, ErrTimeout
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if res.err != nil {
-		return nil, res.err
-	}
-	c := &Conn{
-		m: m, key: key, guildID: guildID, channelID: channelID, connectionID: res.grant.ConnectionID,
-		opts: opts, selfMute: opts.SelfMute, selfDeaf: opts.SelfDeaf,
-	}
-	if err := c.connect(ctx, res.grant); err != nil {
-		_ = m.Gateway.UpdateVoiceState(context.WithoutCancel(ctx), fluxer.VoiceStateCommand{GuildID: guildID, ConnectionID: c.connectionID})
+	c.connectionID = grant.ConnectionID
+	if err := c.connect(ctx, grant); err != nil {
+		_ = m.Gateway.UpdateVoiceState(context.WithoutCancel(ctx), fluxer.VoiceStateCommand{GuildID: guildID, ConnectionID: grant.ConnectionID})
 		return nil, err
 	}
 	m.mu.Lock()
@@ -184,20 +138,89 @@ func (m *Manager) Join(ctx context.Context, guildID, channelID string, opts Opti
 	return c, nil
 }
 
+// request asks for a new voice connection for c and waits for its grant.
+func (m *Manager) request(ctx context.Context, c *Conn) (*fluxer.VoiceServerUpdate, error) {
+	m.mu.Lock()
+	if _, busy := m.pending[c.key]; busy {
+		m.mu.Unlock()
+		return nil, errors.New("voice: a join for this guild is already running")
+	}
+	wait := make(chan result, 1)
+	m.pending[c.key] = wait
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.pending, c.key)
+		m.mu.Unlock()
+	}()
+	cmd := c.state()
+	cmd.ConnectionID = ""
+	timeout := cmp.Or(m.Timeout, 10*time.Second)
+	for {
+		if err := m.Gateway.UpdateVoiceState(ctx, cmd); err != nil {
+			return nil, err
+		}
+		timer := time.NewTimer(timeout)
+		var res result
+		select {
+		case res = <-wait:
+			timer.Stop()
+		case <-timer.C:
+			return nil, ErrTimeout
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+		if res.retry == 0 {
+			return res.grant, res.err
+		}
+		if err := pause(ctx, res.retry+rand.N(250*time.Millisecond)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (m *Manager) answer(key string, res result) {
+	m.mu.Lock()
+	wait := m.pending[key]
+	m.mu.Unlock()
+	if wait == nil {
+		return
+	}
+	offer(wait, res)
+}
+
+// onReady renews the connections, because they belong to a gateway session that no longer exists.
+func (m *Manager) onReady(*fluxer.Ready) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.conns {
+		go c.renew()
+	}
+}
+
 func (m *Manager) onServer(e *fluxer.VoiceServerUpdate) {
 	key := scope(e.GuildID, e.ChannelID)
 	m.mu.Lock()
 	c := m.conns[key]
-	wait := m.pending[key]
 	m.mu.Unlock()
-	switch {
-	case c != nil && c.ConnectionID() == e.ConnectionID:
+	if c != nil && c.ConnectionID() == e.ConnectionID {
 		go c.regrant(e)
-	case wait != nil:
-		select {
-		case wait <- result{grant: e}:
-		default:
-		}
+		return
+	}
+	if e.Token != "" || e.P2P {
+		m.answer(key, result{grant: e})
 	}
 }
 
@@ -208,7 +231,7 @@ func (m *Manager) onState(e *fluxer.VoiceStateUpdate) {
 	m.mu.Lock()
 	var gone *Conn
 	for key, c := range m.conns {
-		if c.ConnectionID() == e.ConnectionID {
+		if c.ConnectionID() == e.ConnectionID && !c.rejoining() {
 			gone = c
 			delete(m.conns, key)
 		}
@@ -220,17 +243,22 @@ func (m *Manager) onState(e *fluxer.VoiceStateUpdate) {
 }
 
 func (m *Manager) onError(e *fluxer.GatewayError) {
-	if !strings.HasPrefix(e.Code, "VOICE_") {
+	if !strings.HasPrefix(e.Code, "VOICE_") && !strings.HasPrefix(e.Code, "STAGE_") {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, wait := range m.pending {
-		select {
-		case wait <- result{err: e}:
-		default:
-		}
+	keys := make([]string, 0, len(m.pending))
+	for key := range m.pending {
+		keys = append(keys, key)
 	}
+	m.mu.Unlock()
+	for _, key := range keys {
+		m.answer(key, result{err: e})
+	}
+}
+
+func (m *Manager) onQueued(e *fluxer.VoiceJoinQueued) {
+	m.answer(scope(e.GuildID, e.ChannelID), result{retry: e.RetryAfter()})
 }
 
 func (m *Manager) forget(c *Conn) {
@@ -241,7 +269,32 @@ func (m *Manager) forget(c *Conn) {
 	}
 }
 
-// ParseIdentity splits a participant identity of the form
+func (m *Manager) connector() Connector {
+	if m.Connect != nil {
+		return m.Connect
+	}
+	return Connect
+}
+
+func (m *Manager) userID(token string) string {
+	if u, ok := m.Gateway.(interface{ User() fluxer.User }); ok {
+		if id := u.User().ID; id != "" {
+			return id
+		}
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	body, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		UserID string `json:"uid"`
+	}
+	_ = json.Unmarshal(body, &claims)
+	return claims.UserID
+}
+
+// ParseIdentity splits a LiveKit participant identity of the form
 // user_<userID>_<connectionID>.
 func ParseIdentity(identity string) (userID, connectionID string, ok bool) {
 	rest, ok := strings.CutPrefix(identity, "user_")

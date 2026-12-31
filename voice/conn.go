@@ -2,12 +2,20 @@ package voice
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/invaliduser231/fluxer-go"
-	lksdk "github.com/livekit/server-sdk-go/v2"
-	"github.com/pion/webrtc/v4"
 )
+
+const (
+	rejoinAttempts = 6
+	rejoinWaitMax  = 30 * time.Second
+)
+
+var grantGrace = 2 * time.Second
 
 // Conn is a voice connection created by Manager.Join.
 type Conn struct {
@@ -22,9 +30,15 @@ type Conn struct {
 	channelID    string
 	connectionID string
 	room         Room
+	fluxerVoice  bool
+	audio        *AudioTrack
+	video        *VideoTrack
 	selfMute     bool
 	selfDeaf     bool
+	selfVideo    bool
+	selfStream   bool
 	closed       bool
+	rejoin       bool
 	gen          int
 	moved        chan *fluxer.VoiceServerUpdate
 }
@@ -39,74 +53,200 @@ func (c *Conn) ChannelID() string {
 	return c.channelID
 }
 
-// ConnectionID returns the connection ID assigned by the gateway.
+// ConnectionID returns the connection ID assigned by the gateway. It changes when the connection
+// had to rejoin.
 func (c *Conn) ConnectionID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connectionID
 }
 
-// Room returns the current media room, or nil once the connection is closed.
+// Room returns the current media room, or nil while there is none. It is a *LiveKitRoom for calls
+// on LiveKit.
 func (c *Conn) Room() Room {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.room
 }
 
-func (c *Conn) connect(ctx context.Context, grant *fluxer.VoiceServerUpdate) error {
+func (c *Conn) onFluxerVoice() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fluxerVoice
+}
+
+func (c *Conn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *Conn) log() *slog.Logger {
+	if c.opts.Logger != nil {
+		return c.opts.Logger
+	}
+	return slog.Default()
+}
+
+func (c *Conn) rejoining() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rejoin
+}
+
+func (c *Conn) connect(ctx context.Context, e *fluxer.VoiceServerUpdate) error {
 	c.mu.Lock()
 	c.gen++
 	gen := c.gen
 	c.mu.Unlock()
-	cb := lksdk.NewRoomCallback()
-	if c.opts.OnTrack != nil {
-		cb.OnTrackSubscribed = func(track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant) {
-			if user, _, ok := ParseIdentity(rp.Identity()); ok {
-				c.opts.OnTrack(user, track)
-			}
-		}
-	}
-	cb.OnDisconnectedWithReason = func(reason lksdk.DisconnectionReason) { c.dropped(gen, string(reason)) }
-	connect := c.m.Connect
-	if connect == nil {
-		connect = connectLiveKit
-	}
-	room, err := connect(ctx, grant.Endpoint, grant.Token, cb, c.opts.OnTrack != nil)
+	g := Grant{VoiceServerUpdate: *e, UserID: c.m.userID(e.Token)}
+	room, err := c.m.connector()(ctx, g, c.opts, func(err error, retry bool) { go c.dropped(gen, err, retry) })
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
+	if c.closed || c.gen != gen {
+		c.mu.Unlock()
+		room.Close()
+		return ErrClosed
+	}
 	old := c.room
 	c.room = room
-	c.channelID, c.connectionID = grant.ChannelID, grant.ConnectionID
+	c.channelID, c.connectionID, c.fluxerVoice = e.ChannelID, e.ConnectionID, e.FluxerVoice
+	audio, video := c.audio, c.video
 	c.mu.Unlock()
 	if old != nil {
-		old.Disconnect()
+		old.Close()
+	}
+	if audio != nil {
+		audio.attach(room)
+	}
+	if video != nil {
+		video.attach(room)
 	}
 	return nil
 }
 
-func (c *Conn) dropped(gen int, reason string) {
+func (c *Conn) dropped(gen int, err error, retry bool) {
 	c.mu.Lock()
-	current := !c.closed && c.gen == gen
+	if c.closed || c.gen != gen || c.rejoin {
+		c.mu.Unlock()
+		return
+	}
+	c.rejoin = retry
 	c.mu.Unlock()
-	if current && c.opts.OnDisconnect != nil {
-		c.opts.OnDisconnect(reason)
+	if retry && c.recover(gen, grantGrace) {
+		return
+	}
+	c.disconnect()
+	if c.opts.OnDisconnect != nil {
+		c.opts.OnDisconnect(err)
 	}
 }
 
-func (c *Conn) regrant(grant *fluxer.VoiceServerUpdate) {
+// renew replaces a connection of an earlier gateway session. The media keeps running meanwhile.
+func (c *Conn) renew() {
+	c.mu.Lock()
+	if c.closed || c.rejoin {
+		c.mu.Unlock()
+		return
+	}
+	c.rejoin, c.connectionID = true, ""
+	gen := c.gen
+	c.mu.Unlock()
+	if c.recover(gen, 0) {
+		return
+	}
+	c.disconnect()
+	if c.opts.OnDisconnect != nil {
+		c.opts.OnDisconnect(errors.New("voice: could not rejoin with the new gateway session"))
+	}
+}
+
+// recover asks for a new grant after giving Fluxer the time to send one by itself.
+func (c *Conn) recover(gen int, wait time.Duration) bool {
+	defer func() {
+		c.mu.Lock()
+		c.rejoin = false
+		c.mu.Unlock()
+	}()
+	ctx := context.Background()
+	for range rejoinAttempts {
+		_ = pause(ctx, wait)
+		c.mu.Lock()
+		done, current := c.closed, c.gen == gen
+		c.mu.Unlock()
+		if done || !current {
+			return true
+		}
+		if c.reenter(ctx) == nil {
+			return true
+		}
+		c.mu.Lock()
+		gen = c.gen
+		c.mu.Unlock()
+		wait = min(max(wait*2, grantGrace), rejoinWaitMax)
+	}
+	return false
+}
+
+func (c *Conn) reenter(ctx context.Context) error {
+	old := c.state()
+	if old.ConnectionID != "" {
+		leave := fluxer.VoiceStateCommand{GuildID: old.GuildID, ConnectionID: old.ConnectionID}
+		if err := c.m.Gateway.UpdateVoiceState(ctx, leave); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.connectionID = ""
+		c.mu.Unlock()
+	}
+	grant, err := c.m.request(ctx, c)
+	if err != nil {
+		return err
+	}
+	dial, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	return c.connect(dial, grant)
+}
+
+func (c *Conn) regrant(e *fluxer.VoiceServerUpdate) {
 	c.mu.Lock()
 	moved := c.moved
 	c.mu.Unlock()
 	if moved != nil {
 		select {
-		case moved <- grant:
+		case moved <- e:
 			return
 		default:
 		}
 	}
-	_ = c.connect(context.Background(), grant)
+	if e.FluxerVoice && e.Endpoint == "" {
+		c.detach()
+		return
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	if err := c.connect(ctx, e); err != nil && !errors.Is(err, ErrClosed) {
+		c.mu.Lock()
+		gen := c.gen
+		c.mu.Unlock()
+		c.dropped(gen, err, true)
+	}
+}
+
+// detach closes the room of a voice server that is gone while the next grant is on its way.
+func (c *Conn) detach() {
+	c.mu.Lock()
+	room := c.room
+	c.room = nil
+	c.gen++
+	gen := c.gen
+	c.mu.Unlock()
+	if room != nil {
+		room.Close()
+	}
+	time.AfterFunc(10*time.Second, func() { c.dropped(gen, errors.New("voice: voice server is gone"), true) })
 }
 
 func (c *Conn) state() fluxer.VoiceStateCommand {
@@ -114,24 +254,26 @@ func (c *Conn) state() fluxer.VoiceStateCommand {
 	defer c.mu.Unlock()
 	return fluxer.VoiceStateCommand{
 		GuildID: c.guildID, ChannelID: c.channelID, ConnectionID: c.connectionID,
-		SelfMute: c.selfMute, SelfDeaf: c.selfDeaf,
+		SelfMute: c.selfMute, SelfDeaf: c.selfDeaf, SelfVideo: c.selfVideo, SelfStream: c.selfStream,
+		FluxerVoice: !c.opts.LiveKitOnly,
 	}
+}
+
+func (c *Conn) update(ctx context.Context, change func()) error {
+	c.mu.Lock()
+	change()
+	c.mu.Unlock()
+	return c.m.Gateway.UpdateVoiceState(ctx, c.state())
 }
 
 // SetMute changes the bot's self mute state on the gateway.
 func (c *Conn) SetMute(ctx context.Context, mute bool) error {
-	c.mu.Lock()
-	c.selfMute = mute
-	c.mu.Unlock()
-	return c.m.Gateway.UpdateVoiceState(ctx, c.state())
+	return c.update(ctx, func() { c.selfMute = mute })
 }
 
 // SetDeaf changes the bot's self deaf state on the gateway.
 func (c *Conn) SetDeaf(ctx context.Context, deaf bool) error {
-	c.mu.Lock()
-	c.selfDeaf = deaf
-	c.mu.Unlock()
-	return c.m.Gateway.UpdateVoiceState(ctx, c.state())
+	return c.update(ctx, func() { c.selfDeaf = deaf })
 }
 
 // Move switches the connection to another channel and reconnects the media room
@@ -179,25 +321,31 @@ func (c *Conn) disconnect() {
 	c.room, c.closed = nil, true
 	c.mu.Unlock()
 	c.m.forget(c)
+	c.m.endStreams(c)
 	if room != nil {
-		room.Disconnect()
+		room.Close()
 	}
 }
 
-type liveKitRoom struct{ *lksdk.Room }
-
-func (r liveKitRoom) Publish(track *lksdk.LocalTrack, opts lksdk.TrackPublicationOptions) (func() error, error) {
-	pub, err := r.LocalParticipant.PublishTrack(track, &opts)
-	if err != nil {
-		return nil, err
-	}
-	return func() error { return r.LocalParticipant.UnpublishTrack(pub.SID()) }, nil
+type encryptedRoom interface {
+	privacyCode() (string, error)
+	verificationCode(userID, connectionID string) (string, error)
 }
 
-func connectLiveKit(ctx context.Context, endpoint, token string, cb *lksdk.RoomCallback, receive bool) (Room, error) {
-	room := lksdk.NewRoom(cb)
-	if err := room.JoinWithContextAndToken(ctx, endpoint, token, lksdk.WithAutoSubscribe(receive)); err != nil {
-		return nil, err
+// PrivacyCode returns the code every member of an end-to-end encrypted call sees. It changes with
+// the members. Only calls on the Fluxer voice server have one.
+func (c *Conn) PrivacyCode() (string, error) {
+	if r, ok := c.Room().(encryptedRoom); ok {
+		return r.privacyCode()
 	}
-	return liveKitRoom{room}, nil
+	return "", ErrUnsupported
+}
+
+// VerificationCode returns the code the bot shares with one other connection of an end-to-end
+// encrypted call.
+func (c *Conn) VerificationCode(userID, connectionID string) (string, error) {
+	if r, ok := c.Room().(encryptedRoom); ok {
+		return r.verificationCode(userID, connectionID)
+	}
+	return "", ErrUnsupported
 }

@@ -34,6 +34,7 @@ func main() {
 		}
 	})
 	session := &fluxer.Session{Token: token, Handler: router.Handle}
+	session.Properties.E2EECapable = true
 	go func() {
 		if err := session.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			log.Print(err)
