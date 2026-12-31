@@ -14,24 +14,42 @@ type MemberListMember struct {
 	Presence *Presence `json:"presence,omitempty"`
 }
 
-// MemberListItem is one position of a member list. Exactly one of Group and
-// Member is set.
+// MemberListItem is one position of a member list, either a Group or a Member.
+// Both are nil for a member Fluxer could not load.
 type MemberListItem struct {
 	Group  *MemberListGroup  `json:"group,omitempty"`
 	Member *MemberListMember `json:"member,omitempty"`
 }
 
-// MemberListOp replaces the inclusive index range Range of a member list with
-// Items. Op is SYNC.
+// Values of MemberListOp.Op. MemberListSync replaces a range. The others change
+// one position and only come after subscribing with MemberListOrdered.
+const (
+	MemberListSync   = "SYNC"
+	MemberListInsert = "INSERT"
+	MemberListUpdate = "UPDATE"
+	MemberListDelete = "DELETE"
+)
+
+// MemberListOrdered is the value of GuildSubscription.MemberListOps that asks
+// for single changes instead of whole ranges.
+const MemberListOrdered = 1
+
+// MemberListOp is one change to a member list. MemberListSync puts Items at the
+// inclusive index range Range, the other kinds use Index and, except for
+// MemberListDelete, Item.
 type MemberListOp struct {
 	Op    string           `json:"op"`
-	Range [2]int           `json:"range"`
-	Items []MemberListItem `json:"items"`
+	Range [2]int           `json:"range,omitzero"`
+	Items []MemberListItem `json:"items,omitzero"`
+	Index int              `json:"index,omitempty"`
+	Item  *MemberListItem  `json:"item,omitempty"`
 }
 
 // GuildMemberListUpdate is the GUILD_MEMBER_LIST_UPDATE dispatch, sent for the
 // member list ranges subscribed with Session.Subscribe. ID is the channel ID of
-// the list.
+// the list. The fields from Ranges on are only set for an ordered list, and Base
+// only when Ops change version Base of the list instead of replacing it. Use
+// MemberList to apply updates of either kind.
 type GuildMemberListUpdate struct {
 	GuildID     string            `json:"guild_id"`
 	ID          string            `json:"id"`
@@ -40,9 +58,15 @@ type GuildMemberListUpdate struct {
 	OnlineCount int               `json:"online_count"`
 	Groups      []MemberListGroup `json:"groups"`
 	Ops         []MemberListOp    `json:"ops"`
+	Ranges      [][2]int          `json:"ranges,omitempty"`
+	Version     int64             `json:"version,omitempty"`
+	Base        *int64            `json:"base,omitempty"`
+	Steps       []int             `json:"steps,omitempty"`
+	Digest      uint32            `json:"digest,omitempty"`
 }
 
-// ThreadMemberListItem is a member of a thread member list with its presence.
+// ThreadMemberListItem is a member of a thread with its presence, which is nil or
+// offline when the member is not visibly online.
 type ThreadMemberListItem struct {
 	ThreadMember
 	Presence *Presence `json:"presence,omitempty"`

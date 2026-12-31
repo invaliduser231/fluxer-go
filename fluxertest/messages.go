@@ -75,6 +75,7 @@ func (s *Server) messageRoutes() {
 			Embeds: body.Embeds, Flags: body.Flags, Nonce: body.Nonce, MessageReference: body.MessageReference,
 			Timestamp: time.Now().UTC(),
 		}
+		m.Poll = newPoll(body.Poll, m.Timestamp)
 		switch ref := m.MessageReference; {
 		case ref != nil && ref.Type == fluxer.ReferenceForward:
 			if body.Content != "" || len(body.Embeds) > 0 || len(files) > 0 || len(body.StickerIDs) > 0 {

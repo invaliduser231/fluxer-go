@@ -16,7 +16,10 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-const dropNoticed = 100 * time.Millisecond
+const (
+	dropNoticed    = 100 * time.Millisecond
+	maxCommandSize = 16_384
+)
 
 // Stats counts gateway activity since the server started.
 type Stats struct {
@@ -57,6 +60,7 @@ type session struct {
 	buffer  []frame
 	conn    *conn
 	ignored []string
+	e2ee    bool
 }
 
 type frame struct {
@@ -114,7 +118,7 @@ func (c *conn) reader(ctx context.Context) func() ([]byte, error) {
 			}
 		}
 	}()
-	zr, _ := zstd.NewReader(pr, zstd.WithDecoderConcurrency(1))
+	zr, _ := zstd.NewReader(pr, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(2<<20))
 	dec := json.NewDecoder(zr)
 	return func() ([]byte, error) {
 		var raw json.RawMessage
@@ -130,6 +134,7 @@ type gatewayState struct {
 	interval     time.Duration
 	dropIdentify int
 	holdIdentify time.Duration
+	limitStart   time.Duration
 	rejectResume bool
 	ignoreResume bool
 	sessions     map[string]*session
@@ -176,6 +181,14 @@ func (s *Server) HoldNextIdentify(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gw.holdIdentify = d
+}
+
+// LimitNextIdentify makes the server refuse the next IDENTIFY as over the session start limit: it
+// sends RATE_LIMITED with retryAfter and closes the connection with 4008.
+func (s *Server) LimitNextIdentify(retryAfter time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gw.limitStart = retryAfter
 }
 
 // IgnoreResumes makes the gateway leave every resume unanswered while on is
@@ -251,6 +264,10 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 			Op int             `json:"op"`
 			D  json.RawMessage `json:"d"`
 		}
+		if len(data) > maxCommandSize {
+			ws.Close(4002, "Payload too large")
+			return
+		}
 		if json.Unmarshal(data, &p) != nil {
 			ws.Close(4002, "Decode failed")
 			return
@@ -264,6 +281,8 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 		case 2:
 			s.mu.Lock()
 			attached, drop, hold := c.sess != nil || c.held, s.gw.dropIdentify > 0, s.gw.holdIdentify
+			limit := s.gw.limitStart
+			s.gw.limitStart = 0
 			if drop && !attached {
 				s.gw.dropIdentify--
 			}
@@ -274,6 +293,12 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case attached:
 				ws.Close(4005, "Already authenticated")
+				return
+			case limit > 0:
+				c.send(map[string]any{"op": 0, "t": "RATE_LIMITED", "d": map[string]any{
+					"opcode": 2, "retry_after": limit.Seconds(), "meta": map[string]string{},
+				}})
+				ws.Close(4008, "Session starts rate limited")
 				return
 			case drop:
 			case hold > 0:
@@ -318,6 +343,9 @@ func (s *Server) identify(c *conn, d json.RawMessage) bool {
 		Token         string   `json:"token"`
 		IgnoredEvents []string `json:"ignored_events"`
 		Shard         []int    `json:"shard"`
+		Properties    struct {
+			E2EECapable bool `json:"e2ee_capable"`
+		} `json:"properties"`
 	}
 	if json.Unmarshal(d, &id) != nil {
 		return false
@@ -336,7 +364,7 @@ func (s *Server) identify(c *conn, d json.RawMessage) bool {
 		s.gw.stats.Shards = append(s.gw.stats.Shards, id.Shard)
 	}
 	s.gw.nextSess++
-	sess := &session{id: "session-" + strconv.Itoa(s.gw.nextSess), seq: 1, conn: c, ignored: id.IgnoredEvents}
+	sess := &session{id: "session-" + strconv.Itoa(s.gw.nextSess), seq: 1, conn: c, ignored: id.IgnoredEvents, e2ee: id.Properties.E2EECapable}
 	s.gw.sessions[sess.id] = sess
 	s.attach(c, sess, id.Token)
 	user := s.User
@@ -447,6 +475,14 @@ func (s *Server) RequestReconnect() {
 	for _, c := range s.liveConns() {
 		c.send(map[string]any{"op": 7})
 		c.ws.Close(4000, "Session drain requested; reconnect to continue")
+	}
+}
+
+// CloseConnections closes every connection with a close code and reason, such as 4009. Sessions
+// stay valid for resuming.
+func (s *Server) CloseConnections(code int, reason string) {
+	for _, c := range s.liveConns() {
+		c.ws.Close(websocket.StatusCode(code), reason)
 	}
 }
 

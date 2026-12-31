@@ -322,7 +322,7 @@ func TestGatewayWaitsForHeldIdentify(t *testing.T) {
 }
 
 func TestGatewayStopsOnClientErrorClose(t *testing.T) {
-	for _, code := range []websocket.StatusCode{4001, 4003, 4005} {
+	for _, code := range []websocket.StatusCode{4001, 4002, 4005, 4010, 4011, 4012} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {

@@ -14,6 +14,10 @@ type Stats struct {
 	Messages    int
 	Emojis      int
 	Stickers    int
+	// SoundboardSounds, StageInstances and StageCounts count the entries of those tables.
+	SoundboardSounds int
+	StageInstances   int
+	StageCounts      int
 	// Hits counts Resolver lookups that were answered from the cache.
 	Hits uint64
 	// Misses counts Resolver lookups that went to the API.
@@ -51,7 +55,12 @@ func (c *Cache) Stats() Stats {
 		Messages:    count(s.Messages()),
 		Emojis:      count(s.Emojis()),
 		Stickers:    count(s.Stickers()),
-		Hits:        c.counters.hits.Load(),
-		Misses:      c.counters.misses.Load(),
+
+		SoundboardSounds: count(s.SoundboardSounds()),
+		StageInstances:   count(s.StageInstances()),
+		StageCounts:      count(s.StageCounts()),
+
+		Hits:   c.counters.hits.Load(),
+		Misses: c.counters.misses.Load(),
 	}
 }

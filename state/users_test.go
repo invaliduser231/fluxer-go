@@ -32,10 +32,8 @@ func TestPresences(t *testing.T) {
 	c := state.New(state.WithMemberPolicy(state.MembersOnline()))
 	ready(c)
 	c.Handle("GUILD_CREATE", json.RawMessage(guildCreate))
-	feed(t, c, "PRESENCE_UPDATE_BULK", fluxer.PresenceUpdateBulk{GuildID: "3", Presences: []fluxer.Presence{
-		{User: fluxer.User{ID: "8", Username: "ben"}, Status: fluxer.StatusOnline},
-		{User: fluxer.User{ID: "9"}, Status: fluxer.StatusIdle},
-	}})
+	feed(t, c, "PRESENCE_UPDATE", fluxer.Presence{GuildID: "3", User: fluxer.User{ID: "8", Username: "ben"}, Status: fluxer.StatusOnline})
+	feed(t, c, "PRESENCE_UPDATE", fluxer.Presence{GuildID: "3", User: fluxer.User{ID: "9"}, Status: fluxer.StatusIdle})
 	feed(t, c, "GUILD_MEMBER_ADD", fluxer.Member{GuildID: "3", User: &fluxer.User{ID: "8"}})
 	if m, ok := c.Member("3", "8"); !ok || m.User.Username != "ben" {
 		t.Errorf("online member %+v, %v", m, ok)

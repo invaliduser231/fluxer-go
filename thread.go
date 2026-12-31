@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -25,6 +26,8 @@ type PostMessage struct {
 	Embeds          []Embed          `json:"embeds,omitempty"`
 	AllowedMentions *AllowedMentions `json:"allowed_mentions,omitempty"`
 	StickerIDs      []string         `json:"sticker_ids,omitempty"`
+	Attachments     []UploadedFile   `json:"attachments,omitempty"`
+	Poll            *NewPoll         `json:"poll,omitempty"`
 	Flags           int              `json:"flags,omitempty"`
 }
 
@@ -73,11 +76,15 @@ const (
 )
 
 // ThreadSearchResult is the result of SearchThreads, with the total number of matches.
-// In forum and media channels FirstMessages holds the first message of each post.
+// In forum and media channels FirstMessages holds the first message of each post. While the
+// server is still building the search index, Indexing is true, the result is empty and the
+// search can be repeated after RetryAfter.
 type ThreadSearchResult struct {
 	ThreadList
-	TotalResults  int       `json:"total_results"`
-	FirstMessages []Message `json:"first_messages,omitempty"`
+	TotalResults  int           `json:"total_results"`
+	FirstMessages []Message     `json:"first_messages,omitempty"`
+	Indexing      bool          `json:"-"`
+	RetryAfter    time.Duration `json:"-"`
 }
 
 // StartThreadFromMessage starts a thread attached to an existing message. Any Type set in
@@ -107,6 +114,17 @@ type Post struct {
 // CreatePost creates a post in a forum channel.
 func (c *Client) CreatePost(ctx context.Context, forumID string, p NewPost) (*Post, error) {
 	return c.CreatePostFiles(ctx, forumID, p, nil)
+}
+
+// CreatePostUploads uploads files with Upload and creates a forum post with them attached to its
+// first message.
+func (c *Client) CreatePostUploads(ctx context.Context, forumID string, p NewPost, files []File) (*Post, error) {
+	uploaded, err := c.Upload(ctx, forumID, files)
+	if err != nil {
+		return nil, err
+	}
+	p.Message.Attachments = slices.Concat(p.Message.Attachments, uploaded)
+	return c.CreatePost(ctx, forumID, p)
 }
 
 // CreatePostFiles creates a forum post with file uploads attached to its first message.
@@ -146,10 +164,10 @@ func (c *Client) RemoveThreadMember(ctx context.Context, threadID, userID string
 	return c.Do(ctx, http.MethodDelete, channelPath(threadID)+"/thread-members/"+userID, nil, nil)
 }
 
-// ThreadMember fetches one user's membership in a thread.
+// ThreadMember fetches one user's membership in a thread, including the guild Member.
 func (c *Client) ThreadMember(ctx context.Context, threadID, userID string) (*ThreadMember, error) {
 	var m ThreadMember
-	return &m, c.Do(ctx, http.MethodGet, channelPath(threadID)+"/thread-members/"+userID, nil, &m)
+	return &m, c.Do(ctx, http.MethodGet, channelPath(threadID)+"/thread-members/"+userID+"?with_member=true", nil, &m)
 }
 
 // ThreadMembers lists the members of a thread after the user ID in after. With
@@ -188,19 +206,24 @@ func (c *Client) ArchivedThreads(ctx context.Context, channelID string, private 
 	if private {
 		kind = "private"
 	}
-	return c.threadList(ctx, channelPath(channelID)+"/threads/archived/"+kind, before, limit)
+	var at string
+	if !before.IsZero() {
+		at = before.UTC().Format(time.RFC3339Nano)
+	}
+	return c.threadList(ctx, channelPath(channelID)+"/threads/archived/"+kind, at, limit)
 }
 
 // JoinedArchivedThreads lists archived private threads in a channel that the current user
-// has joined. before and limit work as in ArchivedThreads.
-func (c *Client) JoinedArchivedThreads(ctx context.Context, channelID string, before time.Time, limit int) (*ThreadList, error) {
+// has joined, newest first. before is the ID of a thread to continue after, empty for the first
+// page, and a limit of zero or less uses the server default.
+func (c *Client) JoinedArchivedThreads(ctx context.Context, channelID, before string, limit int) (*ThreadList, error) {
 	return c.threadList(ctx, channelPath(channelID)+"/users/@me/threads/archived/private", before, limit)
 }
 
-func (c *Client) threadList(ctx context.Context, path string, before time.Time, limit int) (*ThreadList, error) {
+func (c *Client) threadList(ctx context.Context, path, before string, limit int) (*ThreadList, error) {
 	v := url.Values{}
-	if !before.IsZero() {
-		v.Set("before", before.UTC().Format(time.RFC3339Nano))
+	if before != "" {
+		v.Set("before", before)
 	}
 	if limit > 0 {
 		v.Set("limit", strconv.Itoa(limit))
@@ -239,8 +262,15 @@ func (c *Client) SearchThreads(ctx context.Context, channelID string, q ThreadSe
 	if len(v) > 0 {
 		path += "?" + v.Encode()
 	}
-	var r ThreadSearchResult
-	return &r, c.Do(ctx, http.MethodGet, path, nil, &r)
+	var r struct {
+		ThreadSearchResult
+		Code       string  `json:"code"`
+		RetryAfter float64 `json:"retry_after"`
+	}
+	err := c.Do(ctx, http.MethodGet, path, nil, &r)
+	r.Indexing = r.Code == CodeSearchIndexNotReady
+	r.ThreadSearchResult.RetryAfter = seconds(r.RetryAfter)
+	return &r.ThreadSearchResult, err
 }
 
 // CreateForumTag adds a tag to a forum channel and returns the updated channel.

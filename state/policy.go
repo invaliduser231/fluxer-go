@@ -10,7 +10,8 @@ import (
 type Flags uint32
 
 // Flags for the individual tables. FlagThreads covers thread channels and
-// FlagChannels all other channels. FlagsAll is the default for New.
+// FlagChannels all other channels. FlagStages covers live stages and their
+// counts. FlagsAll is the default for New.
 const (
 	FlagGuilds Flags = 1 << iota
 	FlagChannels
@@ -23,9 +24,11 @@ const (
 	FlagUsers
 	FlagPresences
 	FlagMessages
+	FlagSoundboard
+	FlagStages
 
 	FlagsAll = FlagGuilds | FlagChannels | FlagThreads | FlagRoles | FlagMembers | FlagVoiceStates | FlagEmojis | FlagStickers |
-		FlagUsers | FlagPresences | FlagMessages
+		FlagUsers | FlagPresences | FlagMessages | FlagSoundboard | FlagStages
 )
 
 // Has reports whether every bit of flag is set in f.

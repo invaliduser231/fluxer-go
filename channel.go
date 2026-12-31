@@ -18,6 +18,7 @@ const (
 	ThreadAnnouncement           = 10
 	ThreadPublic                 = 11
 	ThreadPrivate                = 12
+	ChannelStage                 = 13
 	ChannelForum                 = 15
 	ChannelMedia                 = 16
 	ChannelLink                  = 998
@@ -65,37 +66,39 @@ const (
 // Channel is a guild channel, thread, DM or group DM. The thread fields at the end are
 // only set for threads and forum channels. NSFW is the effective value, NSFWOverride the
 // channel's own setting, nil when it inherits. VoiceConnectionLimit caps the voice
-// connections per user and RTCP2P makes calls connect participants directly. Nicks holds
-// the nicknames in a group DM. TotalMessageSent counts every message ever sent in a
+// connections per user and RTCP2P makes calls connect participants directly.
+// ModeratorsSeeAnonymousVotes is copied to new anonymous polls, see Poll.ModeratorsSeeVotes.
+// Nicks holds the nicknames in a group DM. TotalMessageSent counts every message ever sent in a
 // thread, while MessageCount drops deleted ones. MemberIDsPreview lists the latest
 // members of a forum post.
 type Channel struct {
-	ID                   string            `json:"id"`
-	GuildID              string            `json:"guild_id,omitempty"`
-	Type                 int               `json:"type"`
-	Name                 string            `json:"name,omitempty"`
-	Topic                string            `json:"topic,omitempty"`
-	URL                  string            `json:"url,omitempty"`
-	Icon                 string            `json:"icon,omitempty"`
-	OwnerID              string            `json:"owner_id,omitempty"`
-	Position             int               `json:"position,omitempty"`
-	ParentID             string            `json:"parent_id,omitempty"`
-	Bitrate              int               `json:"bitrate,omitempty"`
-	UserLimit            int               `json:"user_limit,omitempty"`
-	VoiceConnectionLimit int               `json:"voice_connection_limit,omitempty"`
-	RTCRegion            string            `json:"rtc_region,omitempty"`
-	RTCP2P               bool              `json:"rtc_p2p,omitempty"`
-	LastMessageID        string            `json:"last_message_id,omitempty"`
-	LastPinTimestamp     *time.Time        `json:"last_pin_timestamp,omitempty"`
-	PermissionOverwrites []Overwrite       `json:"permission_overwrites,omitempty"`
-	Recipients           []User            `json:"recipients,omitempty"`
-	Nicks                map[string]string `json:"nicks,omitempty"`
-	NSFW                 bool              `json:"nsfw,omitempty"`
-	NSFWOverride         *bool             `json:"nsfw_override,omitempty"`
-	ContentWarningLevel  int               `json:"content_warning_level,omitempty"`
-	ContentWarningText   string            `json:"content_warning_text,omitempty"`
-	RateLimitPerUser     int               `json:"rate_limit_per_user,omitempty"`
-	Flags                int               `json:"flags,omitempty"`
+	ID                          string            `json:"id"`
+	GuildID                     string            `json:"guild_id,omitempty"`
+	Type                        int               `json:"type"`
+	Name                        string            `json:"name,omitempty"`
+	Topic                       string            `json:"topic,omitempty"`
+	URL                         string            `json:"url,omitempty"`
+	Icon                        string            `json:"icon,omitempty"`
+	OwnerID                     string            `json:"owner_id,omitempty"`
+	Position                    int               `json:"position,omitempty"`
+	ParentID                    string            `json:"parent_id,omitempty"`
+	Bitrate                     int               `json:"bitrate,omitempty"`
+	UserLimit                   int               `json:"user_limit,omitempty"`
+	VoiceConnectionLimit        int               `json:"voice_connection_limit,omitempty"`
+	RTCRegion                   string            `json:"rtc_region,omitempty"`
+	RTCP2P                      bool              `json:"rtc_p2p,omitempty"`
+	ModeratorsSeeAnonymousVotes bool              `json:"moderators_see_anonymous_votes,omitempty"`
+	LastMessageID               string            `json:"last_message_id,omitempty"`
+	LastPinTimestamp            *time.Time        `json:"last_pin_timestamp,omitempty"`
+	PermissionOverwrites        []Overwrite       `json:"permission_overwrites,omitempty"`
+	Recipients                  []User            `json:"recipients,omitempty"`
+	Nicks                       map[string]string `json:"nicks,omitempty"`
+	NSFW                        bool              `json:"nsfw,omitempty"`
+	NSFWOverride                *bool             `json:"nsfw_override,omitempty"`
+	ContentWarningLevel         int               `json:"content_warning_level,omitempty"`
+	ContentWarningText          string            `json:"content_warning_text,omitempty"`
+	RateLimitPerUser            int               `json:"rate_limit_per_user,omitempty"`
+	Flags                       int               `json:"flags,omitempty"`
 
 	ThreadMetadata                *ThreadMetadata  `json:"thread_metadata,omitempty"`
 	AppliedTags                   []string         `json:"applied_tags,omitempty"`
@@ -123,6 +126,9 @@ func (c Channel) IsPrivate() bool {
 	return c.Type == ChannelDM || c.Type == ChannelGroupDM || c.Type == ChannelPersonalNotes
 }
 
+// IsVoice reports whether members can connect to the channel, as in a voice or stage channel.
+func (c Channel) IsVoice() bool { return c.Type == ChannelVoice || c.Type == ChannelStage }
+
 // Mention returns the <#id> mention string for the channel.
 func (c Channel) Mention() string { return "<#" + c.ID + ">" }
 
@@ -144,6 +150,14 @@ type ThreadMetadata struct {
 	Invitable           bool      `json:"invitable,omitempty"`
 	CreateTimestamp     time.Time `json:"create_timestamp,omitzero"`
 }
+
+// Thread member flags for ThreadMember.Flags. At most one of the notification flags is set.
+const (
+	ThreadMemberInteracted   = 1 << 0
+	ThreadMemberAllMessages  = 1 << 1
+	ThreadMemberOnlyMentions = 1 << 2
+	ThreadMemberNoMessages   = 1 << 3
+)
 
 // ThreadMember is a user's membership in a thread. Muted and MuteConfig are only set for
 // the current user.
@@ -210,9 +224,12 @@ type NewChannel struct {
 }
 
 // ChannelEdit holds the fields to change on a channel or thread. Only non-nil fields are
-// sent, so a field cannot be reset to null through this struct. Archived, Locked,
-// Invitable, AutoArchiveDuration and AppliedTags apply to threads, Icon, OwnerID and Nicks
-// to group DMs. Icon is a data URI.
+// sent. Archived, Locked, Invitable, AutoArchiveDuration and AppliedTags apply to threads,
+// Icon, OwnerID and Nicks to group DMs. Icon is a data URI.
+//
+// A pointer to an empty string clears a text field. Null lists the JSON names of other fields
+// to reset, for example "rtc_region" for an automatic voice region, "nsfw_override" to inherit
+// the setting or "parent_id" to move the channel out of its category.
 type ChannelEdit struct {
 	Name                          *string            `json:"name,omitempty"`
 	Type                          *int               `json:"type,omitempty"`
@@ -224,6 +241,7 @@ type ChannelEdit struct {
 	VoiceConnectionLimit          *int               `json:"voice_connection_limit,omitempty"`
 	RTCRegion                     *string            `json:"rtc_region,omitempty"`
 	RTCP2P                        *bool              `json:"rtc_p2p,omitempty"`
+	ModeratorsSeeAnonymousVotes   *bool              `json:"moderators_see_anonymous_votes,omitempty"`
 	RateLimitPerUser              *int               `json:"rate_limit_per_user,omitempty"`
 	NSFW                          *bool              `json:"nsfw,omitempty"`
 	NSFWOverride                  *bool              `json:"nsfw_override,omitempty"`
@@ -246,10 +264,18 @@ type ChannelEdit struct {
 	Invitable                     *bool              `json:"invitable,omitempty"`
 	AutoArchiveDuration           *int               `json:"auto_archive_duration,omitempty"`
 	AppliedTags                   *[]string          `json:"applied_tags,omitempty"`
+	Null                          []string           `json:"-"`
+}
+
+// MarshalJSON encodes the edit with the fields in Null set to null.
+func (e ChannelEdit) MarshalJSON() ([]byte, error) {
+	type plain ChannelEdit
+	return encodeEdit(plain(e), e.Null)
 }
 
 // ChannelPosition moves one channel in ModifyChannelPositions. PrecedingSiblingID places it
-// directly after that channel, as an alternative to Position. Nil pointer fields are not sent.
+// directly after that channel, as an alternative to Position. Nil pointer fields are not sent;
+// a pointer to an empty ParentID moves the channel out of its category.
 type ChannelPosition struct {
 	ID                 string  `json:"id"`
 	Position           *int    `json:"position,omitempty"`
@@ -288,9 +314,10 @@ func (c *Client) ModifyChannel(ctx context.Context, channelID string, e ChannelE
 	return &ch, c.Do(ctx, http.MethodPatch, channelPath(channelID), e, &ch)
 }
 
-// DeleteChannel deletes a guild channel or closes a DM.
+// DeleteChannel deletes a guild channel or thread, closes a DM or leaves a group DM.
+// LeaveChannel does the same with options for private channels.
 func (c *Client) DeleteChannel(ctx context.Context, channelID string) error {
-	return c.Do(ctx, http.MethodDelete, channelPath(channelID), nil, nil)
+	return c.LeaveChannel(ctx, channelID, LeaveOptions{})
 }
 
 // GuildChannels lists the channels of a guild.

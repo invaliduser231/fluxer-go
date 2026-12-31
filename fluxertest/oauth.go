@@ -1,6 +1,7 @@
 package fluxertest
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,7 +28,24 @@ type oauthState struct {
 	codes   map[string]oauthCode
 	tokens  map[string]fluxer.User
 	refresh map[string]fluxer.User
+	guilds  []fluxer.Guild
 	next    int
+}
+
+// SetOAuthGuilds sets the guilds that access tokens can list.
+func (s *Server) SetOAuthGuilds(guilds ...fluxer.Guild) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oauth.guilds = guilds
+}
+
+// bearerUser returns the user of the access token a request carries.
+func (s *Server) bearerUser(r *http.Request) (fluxer.User, bool) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, known := s.oauth.tokens[token]
+	return u, ok && known
 }
 
 func (s *Server) oauthRoutes() {
@@ -41,21 +59,34 @@ func (s *Server) oauthRoutes() {
 	s.mux.HandleFunc("POST /v1/oauth2/token", s.token)
 	s.mux.HandleFunc("POST /v1/oauth2/token/revoke", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		s.mu.Lock()
-		delete(s.oauth.tokens, r.PostForm.Get("token"))
-		s.mu.Unlock()
+		s.revoke(r.PostForm.Get("token"), r.PostForm.Get("token_type_hint"))
 		w.WriteHeader(http.StatusOK)
 	})
 	s.mux.HandleFunc("GET /v1/oauth2/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		u, ok := s.oauth.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
-		s.mu.Unlock()
+		u, ok := s.bearerUser(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "401: Unauthorized")
 			return
 		}
 		writeJSON(w, u)
 	})
+}
+
+// revoke drops every token of the user that token belongs to, as the real server does.
+func (s *Server) revoke(token, hint string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	from := s.oauth.tokens
+	if hint == "refresh_token" {
+		from = s.oauth.refresh
+	}
+	user, ok := from[token]
+	if !ok {
+		return
+	}
+	mine := func(_ string, u fluxer.User) bool { return u.ID == user.ID }
+	maps.DeleteFunc(s.oauth.tokens, mine)
+	maps.DeleteFunc(s.oauth.refresh, mine)
 }
 
 // SetOAuthUser sets the user that later authorization codes are issued for. The

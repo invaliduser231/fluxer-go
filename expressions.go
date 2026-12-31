@@ -21,8 +21,8 @@ type NewSticker struct {
 	Image       string   `json:"image"`
 }
 
-// StickerEdit holds the changes for ModifySticker. Name is always sent, so it must be set
-// even when only Description or Tags change. Nil Description and Tags are left unchanged.
+// StickerEdit holds the new values for ModifySticker. The server replaces all three, so Name
+// must be set, and a nil Description or Tags removes the description or tags.
 type StickerEdit struct {
 	Name        string    `json:"name"`
 	Description *string   `json:"description,omitempty"`

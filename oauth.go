@@ -24,17 +24,25 @@ const (
 	ScopeBot         = "bot"
 )
 
+// Prompt modes for OAuth.Prompt.
+const (
+	PromptConsent = "consent"
+	PromptNone    = "none"
+)
+
 // OAuth is an OAuth2 client for a Fluxer application. API is the API base URL
 // and defaults to DefaultAPI. Scopes defaults to ScopeIdentify. ClientSecret may
-// be empty for a public client that uses PKCE. HTTP defaults to a client with a
-// 15 second timeout. Requests made through OAuth are not rate limited or
-// retried.
+// be empty for a public client that uses PKCE. Prompt is PromptConsent to always
+// show the consent screen, PromptNone to skip it, or empty for the default. HTTP
+// defaults to a client with a 15 second timeout. Requests made through OAuth are
+// not rate limited or retried.
 type OAuth struct {
 	API          string
 	ClientID     string
 	ClientSecret string
 	RedirectURI  string
 	Scopes       []string
+	Prompt       string
 	HTTP         *http.Client
 }
 
@@ -95,6 +103,9 @@ func (o *OAuth) AuthorizeURL(state, verifier string) string {
 	if state != "" {
 		q.Set("state", state)
 	}
+	if o.Prompt != "" {
+		q.Set("prompt", o.Prompt)
+	}
 	if verifier != "" {
 		q.Set("code_challenge", Challenge(verifier))
 		q.Set("code_challenge_method", "S256")
@@ -106,12 +117,36 @@ func (o *OAuth) AuthorizeURL(state, verifier string) string {
 // guild. api is the API base URL and defaults to DefaultAPI. perms is left out
 // when zero, and a non-empty guildID preselects the guild.
 func BotInviteURL(api, clientID string, perms Permissions, guildID string) string {
-	q := url.Values{"client_id": {clientID}, "scope": {ScopeBot}}
-	if perms != 0 {
-		q.Set("permissions", strconv.FormatUint(uint64(perms), 10))
+	return BotInvite{ClientID: clientID, Permissions: perms, GuildID: guildID}.URL(api)
+}
+
+// BotInvite describes a link that adds a bot to a guild or group DM. GuildID or
+// GroupDMID preselects where the bot goes, and LockGuild stops the user from
+// picking another guild. RedirectURI and State are optional.
+type BotInvite struct {
+	ClientID    string
+	Permissions Permissions
+	GuildID     string
+	GroupDMID   string
+	LockGuild   bool
+	RedirectURI string
+	State       string
+}
+
+// URL returns the invite link. api is the API base URL and defaults to
+// DefaultAPI.
+func (b BotInvite) URL(api string) string {
+	q := url.Values{"client_id": {b.ClientID}, "scope": {ScopeBot}}
+	for key, val := range map[string]string{"guild_id": b.GuildID, "channel_id": b.GroupDMID, "redirect_uri": b.RedirectURI, "state": b.State} {
+		if val != "" {
+			q.Set(key, val)
+		}
 	}
-	if guildID != "" {
-		q.Set("guild_id", guildID)
+	if b.Permissions != 0 {
+		q.Set("permissions", strconv.FormatUint(uint64(b.Permissions), 10))
+	}
+	if b.LockGuild {
+		q.Set("disable_guild_select", "true")
 	}
 	return strings.TrimSuffix(cmp.Or(api, DefaultAPI), "/") + "/oauth2/authorize?" + q.Encode()
 }
@@ -138,43 +173,35 @@ func (o *OAuth) Refresh(ctx context.Context, refreshToken string) (*OAuthToken, 
 }
 
 func (o *OAuth) token(ctx context.Context, form url.Values) (*OAuthToken, error) {
+	var t OAuthToken
+	return &t, o.post(ctx, "/oauth2/token", form, &t)
+}
+
+// post sends form with the client credentials to path.
+func (o *OAuth) post(ctx context.Context, path string, form url.Values, out any) error {
 	form.Set("client_id", o.ClientID)
 	if o.ClientSecret != "" {
 		form.Set("client_secret", o.ClientSecret)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.base()+"/oauth2/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	var t OAuthToken
-	return &t, o.do(req, &t)
-}
-
-// Revoke revokes an access or refresh token at POST /oauth2/token/revoke.
-func (o *OAuth) Revoke(ctx context.Context, token string) error {
-	form := url.Values{"token": {token}, "client_id": {o.ClientID}}
-	if o.ClientSecret != "" {
-		form.Set("client_secret", o.ClientSecret)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.base()+"/oauth2/token/revoke", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.base()+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	return o.do(req, nil)
+	return o.do(req, out)
 }
 
-// User returns the user an access token belongs to. It calls
-// GET /oauth2/userinfo.
-func (o *OAuth) User(ctx context.Context, accessToken string) (*User, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.base()+"/oauth2/userinfo", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	var u User
-	return &u, o.do(req, &u)
+// Revoke revokes the authorization an access token belongs to at
+// POST /oauth2/token/revoke. All access and refresh tokens the user has for the
+// application stop working.
+func (o *OAuth) Revoke(ctx context.Context, accessToken string) error {
+	return o.post(ctx, "/oauth2/token/revoke", url.Values{"token": {accessToken}}, nil)
+}
+
+// RevokeRefresh does the same as Revoke for a refresh token.
+func (o *OAuth) RevokeRefresh(ctx context.Context, refreshToken string) error {
+	form := url.Values{"token": {refreshToken}, "token_type_hint": {"refresh_token"}}
+	return o.post(ctx, "/oauth2/token/revoke", form, nil)
 }
 
 func (o *OAuth) do(req *http.Request, out any) error {

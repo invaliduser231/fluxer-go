@@ -62,7 +62,8 @@ func TestTable(t *testing.T) {
 const guildCreate = `{"id":"3","properties":{"id":"3","name":"Test","owner_id":"1"},
 	"roles":[{"id":"3","name":"@everyone","position":0,"permissions":"3072"}],
 	"channels":[{"id":"30","type":0,"name":"general"}],"members":[{"user":{"id":"7","username":"anna"},"roles":[]}],
-	"member_count":2,"voice_states":[]}`
+	"member_count":2,"voice_states":[],"soundboard":true,"soundboard_sounds":[{"sound_id":"80","name":"horn"}],
+	"stage_instances":[{"id":"500","channel_id":"32","topic":"hello"}],"stage_counts":[{"channel_id":"32","listener_count":3}]}`
 
 func TestCachesShareRedis(t *testing.T) {
 	mr, s := newStore(t)
@@ -86,6 +87,16 @@ func TestCachesShareRedis(t *testing.T) {
 	}
 	if p, ok := reader.Permissions("3", "30", "7"); !ok || !p.Has(fluxer.PermSendMessages) {
 		t.Errorf("permissions %s", p)
+	}
+
+	if s, ok := reader.SoundboardSound("3", "80"); !ok || s.Name != "horn" || !reader.SoundboardEnabled("3") {
+		t.Errorf("sound %+v", s)
+	}
+	if st, ok := reader.StageInstance("3", "32"); !ok || st.Topic != "hello" {
+		t.Errorf("stage %+v", st)
+	}
+	if n, ok := reader.StageCounts("3", "32"); !ok || n.ListenerCount != 3 {
+		t.Errorf("stage counts %+v", n)
 	}
 
 	writer.Handle("GUILD_DELETE", json.RawMessage(`{"id":"3"}`))

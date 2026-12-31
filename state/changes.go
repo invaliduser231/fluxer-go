@@ -12,10 +12,11 @@ type Change struct {
 	// Event is the applied event.
 	Event fluxer.Event
 	// Old is the cached value from before the event. It is a pointer such as
-	// *fluxer.Channel or *fluxer.Message for update, delete and reaction events, and
-	// that pointer is nil when nothing was cached. MessageDeleteBulk gives the cached
-	// []fluxer.Message, and emoji and sticker updates give the previous slice. Old is
-	// nil for events that have no previous value.
+	// *fluxer.Channel or *fluxer.Message for update, delete, reaction and poll vote
+	// events, and that pointer is nil when nothing was cached. MessageDeleteBulk gives
+	// the cached []fluxer.Message, and events with all emojis, stickers or soundboard
+	// sounds of a guild give the previous slice. Old is nil for events that have no
+	// previous value.
 	Old any
 }
 
@@ -130,6 +131,16 @@ func (c *Cache) before(e fluxer.Event) any {
 		return out
 	case *fluxer.MessageReactionAdd:
 		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
+	case *fluxer.MessageReactionAddMany:
+		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
+	case *fluxer.MessagePollVoteAdd:
+		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
+	case *fluxer.MessagePollVoteRemove:
+		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
+	case *fluxer.MessagePollVoteAddMany:
+		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
+	case *fluxer.MessagePollVoteRemoveMany:
+		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
 	case *fluxer.MessageReactionRemove:
 		return ptr(s.Messages().Get(e.ChannelID, e.MessageID))
 	case *fluxer.MessageReactionRemoveAll:
@@ -144,6 +155,20 @@ func (c *Cache) before(e fluxer.Event) any {
 		return sortedByID(s.Emojis().Group(e.GuildID), func(x fluxer.Emoji) string { return x.ID })
 	case *fluxer.GuildStickersUpdate:
 		return sortedByID(s.Stickers().Group(e.GuildID), func(x fluxer.Sticker) string { return x.ID })
+	case *fluxer.GuildSoundboardSoundUpdate:
+		return ptr(s.SoundboardSounds().Get(e.GuildID, e.ID))
+	case *fluxer.GuildSoundboardSoundDelete:
+		return ptr(s.SoundboardSounds().Get(e.GuildID, e.SoundID))
+	case *fluxer.GuildSoundboardSoundsUpdate:
+		return c.SoundboardSounds(e.GuildID)
+	case *fluxer.SoundboardSounds:
+		return c.SoundboardSounds(e.GuildID)
+	case *fluxer.StageInstanceUpdate:
+		return ptr(c.StageInstance(e.GuildID, e.ChannelID))
+	case *fluxer.StageInstanceDelete:
+		return ptr(c.StageInstance(e.GuildID, e.ChannelID))
+	case *fluxer.StageCountsUpdate:
+		return ptr(c.StageCounts(e.GuildID, e.ChannelID))
 	case *fluxer.UserUpdate:
 		return ptr(s.Users().Get("", e.ID))
 	}

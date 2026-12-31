@@ -42,12 +42,18 @@ const (
 	AuditMessageBulkDelete      = 73
 	AuditMessagePin             = 74
 	AuditMessageUnpin           = 75
+	AuditStageInstanceCreate    = 83
+	AuditStageInstanceUpdate    = 84
+	AuditStageInstanceDelete    = 85
 	AuditStickerCreate          = 90
 	AuditStickerUpdate          = 91
 	AuditStickerDelete          = 92
 	AuditThreadCreate           = 110
 	AuditThreadUpdate           = 111
 	AuditThreadDelete           = 112
+	AuditSoundboardSoundCreate  = 130
+	AuditSoundboardSoundUpdate  = 131
+	AuditSoundboardSoundDelete  = 132
 )
 
 // AuditLogChange is one changed field in an audit log entry. The old and new values are

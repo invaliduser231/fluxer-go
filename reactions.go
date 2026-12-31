@@ -2,9 +2,9 @@ package fluxer
 
 import (
 	"context"
+	"iter"
 	"net/http"
 	"net/url"
-	"strconv"
 )
 
 func reactionPath(channelID, messageID, emoji string) string {
@@ -42,17 +42,14 @@ func (c *Client) RemoveAllReactions(ctx context.Context, channelID, messageID st
 // An empty after and a limit of zero or less leave paging to the server. ReactionsPage
 // returns the same list with paging information.
 func (c *Client) Reactions(ctx context.Context, channelID, messageID, emoji, after string, limit int) ([]User, error) {
-	v := url.Values{}
-	if after != "" {
-		v.Set("after", after)
-	}
-	if limit > 0 {
-		v.Set("limit", strconv.Itoa(limit))
-	}
-	path := reactionPath(channelID, messageID, emoji)
-	if len(v) > 0 {
-		path += "?" + v.Encode()
-	}
 	var users []User
-	return users, c.Do(ctx, http.MethodGet, path, nil, &users)
+	return users, c.Do(ctx, http.MethodGet, reactionPath(channelID, messageID, emoji)+afterQuery(after, limit), nil, &users)
+}
+
+// AllReactions iterates over every user who reacted to a message with emoji, fetching 100 at a
+// time. Iteration ends after a short page or after yielding the first error.
+func (c *Client) AllReactions(ctx context.Context, channelID, messageID, emoji string) iter.Seq2[User, error] {
+	return paginate(100, "", userID, func(after string, limit int) ([]User, error) {
+		return c.Reactions(ctx, channelID, messageID, emoji, after, limit)
+	})
 }

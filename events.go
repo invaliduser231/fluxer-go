@@ -9,7 +9,8 @@ import (
 // MESSAGE_CREATE.
 type Event interface{ EventName() string }
 
-// UnavailableGuild is a guild entry in READY. The full guild follows as GUILD_CREATE.
+// UnavailableGuild is a guild entry in READY. The full guild follows as GUILD_CREATE, or
+// GUILD_DELETE when it is down.
 type UnavailableGuild struct {
 	ID          string `json:"id"`
 	Unavailable bool   `json:"unavailable"`
@@ -23,40 +24,58 @@ type RTCRegion struct {
 }
 
 // Ready is the READY dispatch. Session keeps SessionID for resuming and User for Session.User.
+// PrivateChannels is always empty for bots. RTCRegions starts with the automatic region and is
+// sorted by distance when IdentifyProperties has a location. CountryCode is US when the country is
+// unknown, while GeoIPCountryCode is empty. StageVoiceStates tells whether Fluxer honours
+// FlagStageVoiceStates.
 type Ready struct {
-	SessionID       string             `json:"session_id"`
-	Version         int                `json:"version"`
-	User            User               `json:"user"`
-	Guilds          []UnavailableGuild `json:"guilds"`
-	PrivateChannels []Channel          `json:"private_channels"`
-	RTCRegions      []RTCRegion        `json:"rtc_regions"`
-	CountryCode     string             `json:"country_code"`
-	Shard           []int              `json:"shard,omitempty"`
+	SessionID        string             `json:"session_id"`
+	Version          int                `json:"version"`
+	User             User               `json:"user"`
+	Guilds           []UnavailableGuild `json:"guilds"`
+	PrivateChannels  []Channel          `json:"private_channels"`
+	Sessions         []SessionPresence  `json:"sessions,omitempty"`
+	RTCRegions       []RTCRegion        `json:"rtc_regions"`
+	CountryCode      string             `json:"country_code"`
+	GeoIPCountryCode string             `json:"geoip_country_code,omitempty"`
+	Latitude         string             `json:"latitude,omitempty"`
+	Longitude        string             `json:"longitude,omitempty"`
+	Shard            []int              `json:"shard,omitempty"`
+	StageVoiceStates bool               `json:"stage_voice_states,omitempty"`
 }
 
 // Resumed is the RESUMED dispatch. It carries no data.
 type Resumed struct{}
 
 // GuildState is the full guild payload of GUILD_CREATE and GUILD_SYNC. The guild settings are in
-// Properties, the collections sit next to it.
+// Properties, the collections sit next to it. Soundboard tells whether the guild has a soundboard,
+// Visiting whether the account sees the guild without being a member. In a stage channel
+// VoiceStates has the speakers and the bot itself, plus raised hands when the bot is a stage
+// moderator. UnavailableHidden asks clients not to show the unavailable guild.
 type GuildState struct {
-	ID          string       `json:"id"`
-	Properties  Guild        `json:"properties"`
-	Roles       []Role       `json:"roles"`
-	Channels    []Channel    `json:"channels"`
-	Emojis      []Emoji      `json:"emojis"`
-	Stickers    []Sticker    `json:"stickers"`
-	Members     []Member     `json:"members"`
-	MemberCount int          `json:"member_count"`
-	OnlineCount int          `json:"online_count"`
-	VoiceStates []VoiceState `json:"voice_states"`
-	JoinedAt    *time.Time   `json:"joined_at,omitempty"`
-	Unavailable bool         `json:"unavailable,omitempty"`
-	Threads     []Channel    `json:"threads,omitempty"`
+	ID                string            `json:"id"`
+	Properties        Guild             `json:"properties"`
+	Roles             []Role            `json:"roles"`
+	Channels          []Channel         `json:"channels"`
+	Emojis            []Emoji           `json:"emojis"`
+	Stickers          []Sticker         `json:"stickers"`
+	Soundboard        bool              `json:"soundboard,omitempty"`
+	SoundboardSounds  []SoundboardSound `json:"soundboard_sounds,omitempty"`
+	Members           []Member          `json:"members"`
+	MemberCount       int               `json:"member_count"`
+	OnlineCount       int               `json:"online_count"`
+	VoiceStates       []VoiceState      `json:"voice_states"`
+	StageInstances    []StageInstance   `json:"stage_instances,omitempty"`
+	StageCounts       []StageCounts     `json:"stage_counts,omitempty"`
+	JoinedAt          *time.Time        `json:"joined_at,omitempty"`
+	Unavailable       bool              `json:"unavailable,omitempty"`
+	UnavailableHidden bool              `json:"unavailable_hidden,omitempty"`
+	Visiting          bool              `json:"visiting,omitempty"`
+	Threads           []Channel         `json:"threads,omitempty"`
 }
 
 // Guild combines Properties with the ID, roles, channels, emojis, stickers and counts. Members,
-// voice states and threads are not included.
+// voice states, threads, stages and soundboard sounds are not included.
 func (g GuildState) Guild() Guild {
 	out := g.Properties
 	out.ID = g.ID
@@ -72,14 +91,20 @@ type GuildCreate struct{ GuildState }
 // GuildSync is the GUILD_SYNC dispatch.
 type GuildSync struct{ GuildState }
 
-// GuildUpdate is the GUILD_UPDATE dispatch.
-type GuildUpdate struct{ Guild }
+// GuildUpdate is the GUILD_UPDATE dispatch. Soundboard tells whether the guild has a soundboard and
+// is nil when Fluxer did not say.
+type GuildUpdate struct {
+	Guild
+	Soundboard *bool `json:"soundboard,omitempty"`
+}
 
 // GuildDelete is the GUILD_DELETE dispatch. Unavailable is set when the guild is down; without it
-// the bot left or was removed.
+// the bot left or was removed, or the guild was deleted. UnavailableHidden asks clients not to show
+// the unavailable guild.
 type GuildDelete struct {
-	ID          string `json:"id"`
-	Unavailable bool   `json:"unavailable,omitempty"`
+	ID                string `json:"id"`
+	Unavailable       bool   `json:"unavailable,omitempty"`
+	UnavailableHidden bool   `json:"unavailable_hidden,omitempty"`
 }
 
 // GuildRoleCreate is the GUILD_ROLE_CREATE dispatch.
@@ -199,13 +224,13 @@ type ThreadMemberUpdate struct {
 	GuildID string `json:"guild_id"`
 }
 
-// ThreadMembersUpdate is the THREAD_MEMBERS_UPDATE dispatch.
+// ThreadMembersUpdate is the THREAD_MEMBERS_UPDATE dispatch. MemberCount stops at 50.
 type ThreadMembersUpdate struct {
-	ID               string         `json:"id"`
-	GuildID          string         `json:"guild_id"`
-	MemberCount      int            `json:"member_count"`
-	AddedMembers     []ThreadMember `json:"added_members,omitempty"`
-	RemovedMemberIDs []string       `json:"removed_member_ids,omitempty"`
+	ID               string                 `json:"id"`
+	GuildID          string                 `json:"guild_id"`
+	MemberCount      int                    `json:"member_count"`
+	AddedMembers     []ThreadMemberListItem `json:"added_members,omitempty"`
+	RemovedMemberIDs []string               `json:"removed_member_ids,omitempty"`
 }
 
 // GuildHealthUpdate is the GUILD_HEALTH_UPDATE dispatch. Degraded is true
@@ -275,24 +300,21 @@ type Presence struct {
 // PresenceUpdate is the PRESENCE_UPDATE dispatch.
 type PresenceUpdate struct{ Presence }
 
-// PresenceUpdateBulk is the PRESENCE_UPDATE_BULK dispatch.
-type PresenceUpdateBulk struct {
-	GuildID   string     `json:"guild_id"`
-	Presences []Presence `json:"presences"`
-}
-
 // PassiveUpdates is the PASSIVE_UPDATES dispatch.
 type PassiveUpdates struct {
 	GuildID     string            `json:"guild_id"`
 	Channels    map[string]string `json:"channels"`
 	VoiceStates []VoiceState      `json:"voice_states,omitempty"`
+	StageCounts []StageCounts     `json:"stage_counts,omitempty"`
 }
 
-// MessageCreate is the MESSAGE_CREATE dispatch.
+// MessageCreate is the MESSAGE_CREATE dispatch. Nicks maps user IDs to the nicknames of a group
+// DM.
 type MessageCreate struct {
 	Message
-	ChannelType int  `json:"channel_type"`
-	MentionHere bool `json:"mention_here,omitempty"`
+	ChannelType int               `json:"channel_type"`
+	Nicks       map[string]string `json:"nicks,omitempty"`
+	MentionHere bool              `json:"mention_here,omitempty"`
 }
 
 // MessageUpdate is the MESSAGE_UPDATE dispatch.
@@ -315,7 +337,8 @@ type MessageDeleteBulk struct {
 	GuildID   string   `json:"guild_id,omitempty"`
 }
 
-// MessageReactionAdd is the MESSAGE_REACTION_ADD dispatch.
+// MessageReactionAdd is the MESSAGE_REACTION_ADD dispatch. SessionID is only set in private channels
+// and names the session that reacted.
 type MessageReactionAdd struct {
 	UserID    string        `json:"user_id"`
 	ChannelID string        `json:"channel_id"`
@@ -323,6 +346,7 @@ type MessageReactionAdd struct {
 	GuildID   string        `json:"guild_id,omitempty"`
 	Emoji     ReactionEmoji `json:"emoji"`
 	Member    *Member       `json:"member,omitempty"`
+	SessionID string        `json:"session_id,omitempty"`
 }
 
 // ReactionAddition is one reaction in MESSAGE_REACTION_ADD_MANY.
@@ -349,6 +373,7 @@ type MessageReactionRemove struct {
 	GuildID   string        `json:"guild_id,omitempty"`
 	Emoji     ReactionEmoji `json:"emoji"`
 	Member    *Member       `json:"member,omitempty"`
+	SessionID string        `json:"session_id,omitempty"`
 }
 
 // MessageReactionRemoveAll is the MESSAGE_REACTION_REMOVE_ALL dispatch.
@@ -375,44 +400,6 @@ type TypingStart struct {
 	Member    *Member `json:"member,omitempty"`
 }
 
-// VoiceState is the voice connection state of one user. E2EECapable reports whether the
-// user's app supports end-to-end encrypted voice, P2P whether the connection sends media
-// directly to the other participants.
-type VoiceState struct {
-	GuildID          string   `json:"guild_id,omitempty"`
-	ChannelID        string   `json:"channel_id,omitempty"`
-	UserID           string   `json:"user_id"`
-	ConnectionID     string   `json:"connection_id,omitempty"`
-	SessionID        string   `json:"session_id,omitempty"`
-	Member           *Member  `json:"member,omitempty"`
-	Mute             bool     `json:"mute"`
-	Deaf             bool     `json:"deaf"`
-	SelfMute         bool     `json:"self_mute"`
-	SelfDeaf         bool     `json:"self_deaf"`
-	SelfVideo        bool     `json:"self_video"`
-	SelfStream       bool     `json:"self_stream"`
-	IsMobile         bool     `json:"is_mobile"`
-	Suppress         bool     `json:"suppress"`
-	ViewerStreamKeys []string `json:"viewer_stream_keys,omitempty"`
-	E2EECapable      bool     `json:"e2ee_capable,omitempty"`
-	P2P              bool     `json:"p2p,omitempty"`
-	Version          int64    `json:"version"`
-}
-
-// VoiceStateUpdate is the VOICE_STATE_UPDATE dispatch.
-type VoiceStateUpdate struct{ VoiceState }
-
-// VoiceServerUpdate is the VOICE_SERVER_UPDATE dispatch with the endpoint and token for a voice
-// connection.
-type VoiceServerUpdate struct {
-	Token        string `json:"token"`
-	Endpoint     string `json:"endpoint"`
-	ConnectionID string `json:"connection_id"`
-	ChannelID    string `json:"channel_id"`
-	GuildID      string `json:"guild_id,omitempty"`
-	E2EEKey      string `json:"e2ee_key,omitempty"`
-}
-
 // EntranceSoundPlay is the ENTRANCE_SOUND_PLAY dispatch.
 type EntranceSoundPlay struct {
 	UserID      string `json:"user_id"`
@@ -434,10 +421,12 @@ type Call struct {
 	VoiceStates []VoiceState `json:"voice_states"`
 }
 
-// CallCreate is the CALL_CREATE dispatch.
+// CallCreate is the CALL_CREATE dispatch. Recipients and CreatedAt, in Unix milliseconds, are only
+// set for a call that was already running when the session started or got the call back.
 type CallCreate struct {
 	Call
 	Recipients []string `json:"recipients,omitempty"`
+	CreatedAt  int64    `json:"created_at,omitempty"`
 }
 
 // CallUpdate is the CALL_UPDATE dispatch.
@@ -462,12 +451,14 @@ type GuildCountsUpdate struct {
 	Nonce  string       `json:"nonce,omitempty"`
 }
 
-// ChannelMemberCount holds the member and online count of one channel.
+// ChannelMemberCount holds the member and online count of one channel. ListenerCount is the
+// audience size of a stage channel and nil for other channels.
 type ChannelMemberCount struct {
-	GuildID     string `json:"guild_id"`
-	ChannelID   string `json:"channel_id"`
-	MemberCount int    `json:"member_count"`
-	OnlineCount int    `json:"online_count"`
+	GuildID       string `json:"guild_id"`
+	ChannelID     string `json:"channel_id"`
+	MemberCount   int    `json:"member_count"`
+	OnlineCount   int    `json:"online_count"`
+	ListenerCount *int   `json:"listener_count,omitempty"`
 }
 
 // ChannelMemberCountsUpdate is the CHANNEL_MEMBER_COUNTS_UPDATE dispatch, the answer to
@@ -477,7 +468,9 @@ type ChannelMemberCountsUpdate struct {
 	Nonce  string               `json:"nonce,omitempty"`
 }
 
-// RateLimited is the RATE_LIMITED dispatch. Opcode is the gateway command that hit the limit.
+// RateLimited is the RATE_LIMITED dispatch. Opcode is the refused gateway command: 8 for a full
+// member list requested twice within 30 seconds, with guild_id and nonce in Meta, or 2 for an
+// IDENTIFY over the session start limit, after which Session waits RetryAfter seconds by itself.
 type RateLimited struct {
 	Opcode     int               `json:"opcode"`
 	RetryAfter float64           `json:"retry_after"`
@@ -523,7 +516,6 @@ func (GuildMembersChunk) EventName() string          { return "GUILD_MEMBERS_CHU
 func (GuildBanAdd) EventName() string                { return "GUILD_BAN_ADD" }
 func (GuildBanRemove) EventName() string             { return "GUILD_BAN_REMOVE" }
 func (PresenceUpdate) EventName() string             { return "PRESENCE_UPDATE" }
-func (PresenceUpdateBulk) EventName() string         { return "PRESENCE_UPDATE_BULK" }
 func (PassiveUpdates) EventName() string             { return "PASSIVE_UPDATES" }
 func (MessageCreate) EventName() string              { return "MESSAGE_CREATE" }
 func (MessageUpdate) EventName() string              { return "MESSAGE_UPDATE" }
@@ -535,8 +527,6 @@ func (MessageReactionRemove) EventName() string      { return "MESSAGE_REACTION_
 func (MessageReactionRemoveAll) EventName() string   { return "MESSAGE_REACTION_REMOVE_ALL" }
 func (MessageReactionRemoveEmoji) EventName() string { return "MESSAGE_REACTION_REMOVE_EMOJI" }
 func (TypingStart) EventName() string                { return "TYPING_START" }
-func (VoiceStateUpdate) EventName() string           { return "VOICE_STATE_UPDATE" }
-func (VoiceServerUpdate) EventName() string          { return "VOICE_SERVER_UPDATE" }
 func (EntranceSoundPlay) EventName() string          { return "ENTRANCE_SOUND_PLAY" }
 func (CallCreate) EventName() string                 { return "CALL_CREATE" }
 func (CallUpdate) EventName() string                 { return "CALL_UPDATE" }
@@ -574,14 +564,13 @@ func init() {
 		func() Event { return &GuildMemberAdd{} }, func() Event { return &GuildMemberUpdate{} },
 		func() Event { return &GuildMemberRemove{} }, func() Event { return &GuildMembersChunk{} },
 		func() Event { return &GuildBanAdd{} }, func() Event { return &GuildBanRemove{} },
-		func() Event { return &PresenceUpdate{} }, func() Event { return &PresenceUpdateBulk{} },
+		func() Event { return &PresenceUpdate{} },
 		func() Event { return &PassiveUpdates{} },
 		func() Event { return &MessageCreate{} }, func() Event { return &MessageUpdate{} },
 		func() Event { return &MessageDelete{} }, func() Event { return &MessageDeleteBulk{} },
 		func() Event { return &MessageReactionAdd{} }, func() Event { return &MessageReactionAddMany{} },
 		func() Event { return &MessageReactionRemove{} }, func() Event { return &MessageReactionRemoveAll{} },
 		func() Event { return &MessageReactionRemoveEmoji{} }, func() Event { return &TypingStart{} },
-		func() Event { return &VoiceStateUpdate{} }, func() Event { return &VoiceServerUpdate{} },
 		func() Event { return &EntranceSoundPlay{} },
 		func() Event { return &CallCreate{} }, func() Event { return &CallUpdate{} }, func() Event { return &CallDelete{} },
 		func() Event { return &GuildCountsUpdate{} }, func() Event { return &ChannelMemberCountsUpdate{} },

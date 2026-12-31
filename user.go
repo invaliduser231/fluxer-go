@@ -3,6 +3,7 @@ package fluxer
 import (
 	"context"
 	"net/http"
+	"strings"
 )
 
 // Public user flags for User.Flags.
@@ -16,18 +17,20 @@ const (
 )
 
 // User is a Fluxer user account. GlobalName and Avatar are nil when the user has not set them.
-// MentionFlags is the user's reply mention preference, one of the Mention constants.
+// MentionReplyFlags is the user's reply mention preference, see MentionPreferred, and
+// MentionFlags the same without MentionNoWarning.
 type User struct {
-	ID            string  `json:"id"`
-	Username      string  `json:"username"`
-	Discriminator string  `json:"discriminator"`
-	GlobalName    *string `json:"global_name"`
-	Avatar        *string `json:"avatar,omitempty"`
-	AvatarColor   *int    `json:"avatar_color,omitempty"`
-	Bot           bool    `json:"bot,omitempty"`
-	System        bool    `json:"system,omitempty"`
-	Flags         int64   `json:"flags,omitempty"`
-	MentionFlags  int     `json:"mention_flags,omitempty"`
+	ID                string  `json:"id"`
+	Username          string  `json:"username"`
+	Discriminator     string  `json:"discriminator"`
+	GlobalName        *string `json:"global_name"`
+	Avatar            *string `json:"avatar,omitempty"`
+	AvatarColor       *int    `json:"avatar_color,omitempty"`
+	Bot               bool    `json:"bot,omitempty"`
+	System            bool    `json:"system,omitempty"`
+	Flags             int64   `json:"flags,omitempty"`
+	MentionFlags      int     `json:"mention_flags,omitempty"`
+	MentionReplyFlags int     `json:"mention_reply_flags,omitempty"`
 }
 
 // DisplayName returns the user's global name, or the username when no global name is set.
@@ -38,9 +41,10 @@ func (u User) DisplayName() string {
 	return u.Username
 }
 
-// Tag returns username#discriminator, or the plain username when the discriminator is empty or "0".
+// Tag returns username#discriminator, or the plain username when the discriminator is empty or
+// only zeros, as on instances with TagStyleNone.
 func (u User) Tag() string {
-	if u.Discriminator == "" || u.Discriminator == "0" {
+	if strings.Trim(u.Discriminator, "0") == "" {
 		return u.Username
 	}
 	return u.Username + "#" + u.Discriminator
@@ -67,9 +71,31 @@ func AvatarURL(media, userID, hash string) string {
 	return media + "/avatars/" + userID + "/" + hash + ".webp"
 }
 
+// Premium types for OwnUser.PremiumType and UserProfile.PremiumType.
+const (
+	PremiumNone         = 0
+	PremiumSubscription = 1
+	PremiumLifetime     = 2
+)
+
+// OwnUser is the current user with the fields only the account itself gets. The profile fields
+// are set by CurrentUser, Email and Verified also by OAuth.User when the token has ScopeEmail.
+type OwnUser struct {
+	User
+	Email       string `json:"email,omitempty"`
+	Verified    bool   `json:"verified,omitempty"`
+	Bio         string `json:"bio,omitempty"`
+	Pronouns    string `json:"pronouns,omitempty"`
+	Banner      string `json:"banner,omitempty"`
+	BannerColor *int   `json:"banner_color,omitempty"`
+	AccentColor *int   `json:"accent_color,omitempty"`
+	MFAEnabled  bool   `json:"mfa_enabled,omitempty"`
+	PremiumType int    `json:"premium_type,omitempty"`
+}
+
 // CurrentUser fetches the user the client is authenticated as (GET /users/@me).
-func (c *Client) CurrentUser(ctx context.Context) (*User, error) {
-	var u User
+func (c *Client) CurrentUser(ctx context.Context) (*OwnUser, error) {
+	var u OwnUser
 	return &u, c.Do(ctx, http.MethodGet, "/users/@me", nil, &u)
 }
 

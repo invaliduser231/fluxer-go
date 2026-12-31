@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,15 +19,17 @@ import (
 type Request struct {
 	Method string
 	Path   string
+	Query  url.Values
 	// Body is the raw request body.
 	Body string
-	// Reason is the X-Audit-Log-Reason header.
+	// Reason is the decoded X-Audit-Log-Reason header.
 	Reason string
 }
 
 // Server is a fake Fluxer API and gateway for tests, built on httptest. It serves
-// instance discovery, REST routes for users, channels, messages, guilds, members,
-// bans, webhooks and OAuth2, and a gateway with sessions, resume and voice.
+// instance discovery, REST routes for users, channels, messages, polls, guilds, members,
+// roles, bans, soundboard sounds, stages, voice states, experiments, webhooks and OAuth2, and
+// a gateway with sessions, resume and voice.
 type Server struct {
 	*httptest.Server
 	// Token is the bot token the server accepts. Use SetToken once the server is in use.
@@ -47,6 +50,7 @@ type Server struct {
 	messages map[string][]fluxer.Message
 	gw       gatewayState
 	gs       guildState
+	rs       resourceState
 	vs       voiceState
 	oauth    oauthState
 	ban      map[string]any
@@ -90,6 +94,11 @@ func NewServer(token string) *Server {
 	s.gatewayRoutes()
 	s.messageRoutes()
 	s.guildRoutes()
+	s.soundRoutes()
+	s.stageRoutes()
+	s.pollRoutes()
+	s.roleRoutes()
+	s.experimentRoutes()
 	s.oauthRoutes()
 	s.Server = httptest.NewServer(s.mux)
 	return s
@@ -172,7 +181,11 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		s.mu.Lock()
-		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.EscapedPath(), Body: string(body), Reason: r.Header.Get("X-Audit-Log-Reason")})
+		reason := r.Header.Get("X-Audit-Log-Reason")
+		if decoded, err := url.PathUnescape(reason); err == nil {
+			reason = decoded
+		}
+		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.Query(), Body: string(body), Reason: reason})
 		fail, failing := s.failNext[r.Pattern]
 		delete(s.failNext, r.Pattern)
 		ban, banned := s.ban, s.ban != nil

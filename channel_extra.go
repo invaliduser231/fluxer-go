@@ -3,8 +3,6 @@ package fluxer
 import (
 	"context"
 	"net/http"
-	"net/url"
-	"strconv"
 )
 
 // ReactionPage is one page of users who reacted with an emoji. Pass NextAfter to
@@ -23,7 +21,23 @@ type FollowerStats struct {
 
 // CrosspostSource identifies the guild a crossposted message came from.
 type CrosspostSource struct {
-	Guild DiscoveryGuild `json:"guild"`
+	Guild CrosspostGuild `json:"guild"`
+}
+
+// CrosspostGuild is the guild a crossposted message came from. Description is empty when the
+// guild is not listed in discovery, and the approximate counts are nil when unknown. Features
+// only has FeatureVerified, FeaturePartnered and FeatureDiscoverable.
+type CrosspostGuild struct {
+	ID                       string   `json:"id"`
+	Name                     string   `json:"name"`
+	Icon                     string   `json:"icon,omitempty"`
+	Banner                   string   `json:"banner,omitempty"`
+	Description              string   `json:"description,omitempty"`
+	Features                 []string `json:"features"`
+	BadgeIDs                 []string `json:"badge_ids"`
+	ApproximateMemberCount   *int     `json:"approximate_member_count"`
+	ApproximatePresenceCount *int     `json:"approximate_presence_count"`
+	Discoverable             bool     `json:"discoverable"`
 }
 
 // PostData holds the owner and first message of a forum post. Either field may be nil.
@@ -35,17 +49,7 @@ type PostData struct {
 // ReactionsPage lists users who reacted to a message with emoji, after the user ID in
 // after. An empty after and a limit of zero or less leave paging to the server defaults.
 func (c *Client) ReactionsPage(ctx context.Context, channelID, messageID, emoji, after string, limit int) (*ReactionPage, error) {
-	v := url.Values{}
-	if after != "" {
-		v.Set("after", after)
-	}
-	if limit > 0 {
-		v.Set("limit", strconv.Itoa(limit))
-	}
-	path := reactionPath(channelID, messageID, emoji) + "/users"
-	if len(v) > 0 {
-		path += "?" + v.Encode()
-	}
+	path := reactionPath(channelID, messageID, emoji) + "/users" + afterQuery(after, limit)
 	var p ReactionPage
 	return &p, c.Do(ctx, http.MethodGet, path, nil, &p)
 }

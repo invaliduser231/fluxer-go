@@ -221,11 +221,11 @@ func TestFieldErrors(t *testing.T) {
 func TestAuditLogReason(t *testing.T) {
 	srv, c := setup(t)
 	srv.AddMessage(fluxer.Message{ID: "2", ChannelID: "1"})
-	ctx := fluxer.WithReason(context.Background(), "spam\nagain")
+	ctx := fluxer.WithReason(context.Background(), "50% spam\nagain \u00fc %20")
 	if err := c.DeleteMessage(ctx, "1", "2"); err != nil {
 		t.Fatal(err)
 	}
-	if r := srv.Requests()[0].Reason; r != "spam again" {
+	if r := srv.Requests()[0].Reason; r != "50% spam again \u00fc %20" {
 		t.Errorf("reason %q", r)
 	}
 }

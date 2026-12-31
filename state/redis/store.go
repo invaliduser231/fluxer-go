@@ -34,6 +34,9 @@ type Store struct {
 	voice     *table[fluxer.VoiceState]
 	emojis    *table[fluxer.Emoji]
 	stickers  *table[fluxer.Sticker]
+	sounds    *table[fluxer.SoundboardSound]
+	stages    *table[fluxer.StageInstance]
+	counts    *table[fluxer.StageCounts]
 	users     *table[fluxer.User]
 	presences *table[fluxer.Presence]
 	messages  *table[fluxer.Message]
@@ -50,6 +53,9 @@ func New(client goredis.UniversalClient, prefix string) *Store {
 	s.voice = newTable[fluxer.VoiceState](s, "voice", false)
 	s.emojis = newTable[fluxer.Emoji](s, "emojis", false)
 	s.stickers = newTable[fluxer.Sticker](s, "stickers", false)
+	s.sounds = newTable[fluxer.SoundboardSound](s, "sounds", false)
+	s.stages = newTable[fluxer.StageInstance](s, "stages", false)
+	s.counts = newTable[fluxer.StageCounts](s, "stage-counts", false)
 	s.users = newTable[fluxer.User](s, "users", false)
 	s.presences = newTable[fluxer.Presence](s, "presences", false)
 	s.messages = newTable[fluxer.Message](s, "messages", true)
@@ -76,6 +82,15 @@ func (s *Store) Emojis() state.Table[fluxer.Emoji] { return s.emojis }
 
 // Stickers returns the sticker table.
 func (s *Store) Stickers() state.Table[fluxer.Sticker] { return s.stickers }
+
+// SoundboardSounds returns the soundboard sound table.
+func (s *Store) SoundboardSounds() state.Table[fluxer.SoundboardSound] { return s.sounds }
+
+// StageInstances returns the live stage table.
+func (s *Store) StageInstances() state.Table[fluxer.StageInstance] { return s.stages }
+
+// StageCounts returns the stage count table.
+func (s *Store) StageCounts() state.Table[fluxer.StageCounts] { return s.counts }
 
 // Users returns the user table.
 func (s *Store) Users() state.Table[fluxer.User] { return s.users }

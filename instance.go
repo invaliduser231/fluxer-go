@@ -22,26 +22,63 @@ const (
 // its discovery document at /.well-known/fluxer. API already includes the /v1
 // suffix. HTTP, when non-nil, is used by clients and sessions created from the
 // Instance.
+//
+// CodeVersion goes up when clients have to change their behaviour, Version is the
+// release of the server. GuildBadges holds the first 100 custom badges, and
+// Client.GuildBadgesPage lists the rest when GuildBadgesPartial is true.
+// VoiceOrigins lists the origins of all voice servers. Document is the raw
+// discovery document, which also has fields only the Fluxer apps need.
 type Instance struct {
-	Origin      string
-	API         string
-	Gateway     string
-	Media       string
-	Webapp      string
-	Invite      string
-	UploadRelay string
-	CodeVersion int
-	Features    InstanceFeatures
-	HTTP        *http.Client
+	Origin             string
+	API                string
+	Gateway            string
+	Media              string
+	StaticCDN          string
+	Webapp             string
+	Invite             string
+	Gift               string
+	Marketing          string
+	Admin              string
+	Docs               string
+	UploadRelay        string
+	Codename           string
+	CodeVersion        int
+	Version            string
+	Features           InstanceFeatures
+	Limits             Limits
+	Notice             *InstanceNotice
+	GuildBadges        []GuildBadge
+	GuildBadgesPartial bool
+	BadgesVersion      string
+	VoiceOrigins       []string
+	Document           json.RawMessage
+	HTTP               *http.Client
 }
 
+// Tag styles for InstanceFeatures.TagStyle. With TagStyleNone usernames are unique and
+// every account that is not a bot has the discriminator 0000.
+const (
+	TagStyleRandom = "random"
+	TagStyleNone   = "none"
+)
+
 // InstanceFeatures lists the optional features an instance reports in its
-// discovery document.
+// discovery document. Client.Upload needs PresignedAttachmentUploads. With
+// ProxyAttachmentsThroughAPI attachment URLs only work with the token, see
+// Client.OpenMedia. FluxerVoice reports whether the instance runs the new voice
+// system, Soundboard whether the soundboard is on.
 type InstanceFeatures struct {
-	VoiceEnabled               bool `json:"voice_enabled"`
-	SelfHosted                 bool `json:"self_hosted"`
-	PresignedAttachmentUploads bool `json:"presigned_attachment_uploads"`
-	DiscoveryEnabled           bool `json:"discovery_enabled"`
+	VoiceEnabled                bool   `json:"voice_enabled"`
+	FluxerVoice                 bool   `json:"fluxer_voice"`
+	Soundboard                  bool   `json:"soundboard"`
+	SelfHosted                  bool   `json:"self_hosted"`
+	PremiumEnabled              bool   `json:"premium_enabled"`
+	PresignedAttachmentUploads  bool   `json:"presigned_attachment_uploads"`
+	ProxyAttachmentsThroughAPI  bool   `json:"proxy_attachments_through_api"`
+	DiscoveryEnabled            bool   `json:"discovery_enabled"`
+	DiscoveryApplicationsPaused bool   `json:"discovery_applications_paused"`
+	EmailsEnabled               bool   `json:"emails_enabled"`
+	TagStyle                    string `json:"tag_style"`
 }
 
 // NewClient returns a Client for the instance's API, using the instance's HTTP
@@ -98,17 +135,31 @@ func DiscoverWith(ctx context.Context, client *http.Client, origin string) (*Ins
 		return nil, fmt.Errorf("fluxer: the discovery document of %s is too large", host)
 	}
 	var doc struct {
-		APICodeVersion int `json:"api_code_version"`
+		Codename       string `json:"codename"`
+		APICodeVersion int    `json:"api_code_version"`
+		Version        string `json:"version"`
 		Endpoints      struct {
 			APIPublic   string `json:"api_public"`
 			Gateway     string `json:"gateway"`
 			Media       string `json:"media"`
+			StaticCDN   string `json:"static_cdn"`
 			Webapp      string `json:"webapp"`
 			Invite      string `json:"invite"`
+			Gift        string `json:"gift"`
+			Marketing   string `json:"marketing"`
+			Admin       string `json:"admin"`
+			Docs        string `json:"docs"`
 			UploadRelay string `json:"upload_relay"`
 		} `json:"endpoints"`
-		Features InstanceFeatures `json:"features"`
+		Features           InstanceFeatures `json:"features"`
+		Limits             Limits           `json:"limits"`
+		Notice             *InstanceNotice  `json:"notice"`
+		GuildBadges        []GuildBadge     `json:"guild_badges"`
+		GuildBadgesPartial bool             `json:"guild_badges_partial"`
+		BadgesVersion      string           `json:"custom_badges_version"`
+		VoiceOrigins       []string         `json:"voice_origins"`
 	}
+	doc.Features.DiscoveryEnabled = true
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("fluxer: %s did not answer with a discovery document", host)
 	}
@@ -123,15 +174,29 @@ func DiscoverWith(ctx context.Context, client *http.Client, origin string) (*Ins
 		return nil, err
 	}
 	inst := &Instance{
-		Origin:      origin,
-		API:         strings.TrimSuffix(e.APIPublic, "/") + "/v1",
-		Gateway:     e.Gateway,
-		Media:       strings.TrimSuffix(e.Media, "/"),
-		Webapp:      strings.TrimSuffix(e.Webapp, "/"),
-		Invite:      strings.TrimSuffix(e.Invite, "/"),
-		UploadRelay: strings.TrimSuffix(e.UploadRelay, "/"),
-		CodeVersion: doc.APICodeVersion,
-		Features:    doc.Features,
+		Origin:             origin,
+		API:                strings.TrimSuffix(e.APIPublic, "/") + "/v1",
+		Gateway:            e.Gateway,
+		Media:              strings.TrimSuffix(e.Media, "/"),
+		StaticCDN:          strings.TrimSuffix(e.StaticCDN, "/"),
+		Webapp:             strings.TrimSuffix(e.Webapp, "/"),
+		Invite:             strings.TrimSuffix(e.Invite, "/"),
+		Gift:               strings.TrimSuffix(e.Gift, "/"),
+		Marketing:          strings.TrimSuffix(e.Marketing, "/"),
+		Admin:              strings.TrimSuffix(e.Admin, "/"),
+		Docs:               strings.TrimSuffix(e.Docs, "/"),
+		UploadRelay:        strings.TrimSuffix(e.UploadRelay, "/"),
+		Codename:           doc.Codename,
+		CodeVersion:        doc.APICodeVersion,
+		Version:            doc.Version,
+		Features:           doc.Features,
+		Limits:             doc.Limits,
+		Notice:             doc.Notice,
+		GuildBadges:        doc.GuildBadges,
+		GuildBadgesPartial: doc.GuildBadgesPartial,
+		BadgesVersion:      doc.BadgesVersion,
+		VoiceOrigins:       doc.VoiceOrigins,
+		Document:           data,
 	}
 	if client != http.DefaultClient {
 		inst.HTTP = client

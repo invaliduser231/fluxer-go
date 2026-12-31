@@ -6,6 +6,17 @@ import (
 	"net/http"
 )
 
+// Scopes for MessageSearch.Scope. SearchCurrent is the default and stays in the context channel
+// or guild.
+const (
+	SearchCurrent             = "current"
+	SearchOpenDMs             = "open_dms"
+	SearchAllDMs              = "all_dms"
+	SearchAllGuilds           = "all_guilds"
+	SearchAll                 = "all"
+	SearchOpenDMsAndAllGuilds = "open_dms_and_all_guilds"
+)
+
 // MessageSearch is the query for SearchMessages. Zero values are omitted. Scope together
 // with ContextGuildID or ContextChannelID decides where the search runs. Results can be
 // paged with Page or, when the server returns one, by passing the previous result's Cursor.
@@ -53,7 +64,8 @@ type MessageSearch struct {
 
 // MessageSearchResult is one page of SearchMessages hits plus the channels and threads they
 // were found in, with the current user's membership in those threads. Cursor is set when
-// another page can be requested by cursor.
+// another page can be requested by cursor. While the server is still building the search index,
+// Indexing is true and the result is empty.
 type MessageSearchResult struct {
 	Messages    []Message      `json:"messages"`
 	Channels    []Channel      `json:"channels"`
@@ -63,6 +75,7 @@ type MessageSearchResult struct {
 	HitsPerPage int            `json:"hits_per_page"`
 	Page        int            `json:"page"`
 	Cursor      []string       `json:"cursor,omitempty"`
+	Indexing    bool           `json:"indexing,omitempty"`
 }
 
 // SearchMessages runs a full-text message search (POST /search/messages). Because it is
@@ -76,46 +89,21 @@ func (c *Client) SearchMessages(ctx context.Context, q MessageSearch) (*MessageS
 // fetching 100 at a time. An empty before starts with the newest message. Iteration
 // ends after a short page or after yielding the first error.
 func (c *Client) MessagesBefore(ctx context.Context, channelID, before string) iter.Seq2[Message, error] {
-	return func(yield func(Message, error) bool) {
-		for {
-			page, err := c.Messages(ctx, channelID, MessageQuery{Before: before, Limit: 100})
-			if err != nil {
-				yield(Message{}, err)
-				return
-			}
-			for _, m := range page {
-				if !yield(m, nil) {
-					return
-				}
-			}
-			if len(page) < 100 {
-				return
-			}
-			before = page[len(page)-1].ID
-		}
-	}
+	return paginate(100, before, func(m Message) string { return m.ID }, func(before string, limit int) ([]Message, error) {
+		return c.Messages(ctx, channelID, MessageQuery{Before: before, Limit: limit})
+	})
 }
 
 // AllMembers iterates over every member of a guild, fetching 1000 at a time. Iteration
 // ends after a short page or after yielding the first error.
 func (c *Client) AllMembers(ctx context.Context, guildID string) iter.Seq2[Member, error] {
-	return func(yield func(Member, error) bool) {
-		after := ""
-		for {
-			page, err := c.Members(ctx, guildID, after, maxMembersPage)
-			if err != nil {
-				yield(Member{}, err)
-				return
-			}
-			for _, m := range page {
-				if !yield(m, nil) {
-					return
-				}
-			}
-			if len(page) < maxMembersPage || page[len(page)-1].User == nil {
-				return
-			}
-			after = page[len(page)-1].User.ID
+	cursor := func(m Member) string {
+		if m.User == nil {
+			return ""
 		}
+		return m.User.ID
 	}
+	return paginate(maxMembersPage, "", cursor, func(after string, limit int) ([]Member, error) {
+		return c.Members(ctx, guildID, after, limit)
+	})
 }

@@ -30,6 +30,12 @@ func (c *Client) Bans(ctx context.Context, guildID string) ([]GuildBan, error) {
 	return bans, c.Do(ctx, http.MethodGet, guildPath(guildID)+"/bans", nil, &bans)
 }
 
+// GuildBan fetches the ban of one user.
+func (c *Client) GuildBan(ctx context.Context, guildID, userID string) (*GuildBan, error) {
+	var b GuildBan
+	return &b, c.Do(ctx, http.MethodGet, guildPath(guildID)+"/bans/"+userID, nil, &b)
+}
+
 // Ban bans a user from a guild.
 func (c *Client) Ban(ctx context.Context, guildID, userID string, b BanOptions) error {
 	return c.Do(ctx, http.MethodPut, guildPath(guildID)+"/bans/"+userID, b, nil)

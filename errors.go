@@ -25,15 +25,20 @@ type FieldError struct {
 // from the response body; when the body has none, Code is derived from the HTTP
 // status and Message holds the raw body. RequiredScope names the OAuth2 scope
 // the token lacks, if the API reports one. RequestID comes from the X-Request-ID
-// header and RetryAfter is set for 429 responses.
+// header. RetryAfter is set for 429 responses and other cooldowns, such as
+// CodeSlowmodeRateLimited. Scope is the rate limit that was hit, user, global or
+// shared, from the X-RateLimit-Scope header. Body is the raw response body, for the
+// extra fields some codes come with.
 type APIError struct {
-	Status        int
-	Code          string       `json:"code"`
-	Message       string       `json:"message"`
-	Errors        []FieldError `json:"errors"`
-	RequiredScope string       `json:"required_scope"`
-	RequestID     string
-	RetryAfter    time.Duration
+	Status        int           `json:"-"`
+	Code          string        `json:"code"`
+	Message       string        `json:"message"`
+	Errors        []FieldError  `json:"errors"`
+	RequiredScope string        `json:"required_scope"`
+	RequestID     string        `json:"-"`
+	RetryAfter    time.Duration `json:"-"`
+	Scope         string        `json:"-"`
+	Body          []byte        `json:"-"`
 }
 
 // Error formats the status, code and message, followed by the first field
@@ -69,7 +74,16 @@ var fallbackCodes = map[int]string{
 }
 
 func apiError(resp *http.Response, data []byte) *APIError {
-	e := &APIError{Status: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID")}
+	e := &APIError{
+		Status: resp.StatusCode, RequestID: resp.Header.Get("X-Request-ID"),
+		Scope: resp.Header.Get("X-RateLimit-Scope"), Body: data,
+	}
+	var cooldown struct {
+		RetryAfter float64 `json:"retry_after"`
+	}
+	if json.Unmarshal(data, &cooldown) == nil {
+		e.RetryAfter = seconds(cooldown.RetryAfter)
+	}
 	if json.Unmarshal(data, e) != nil || e.Code == "" {
 		e.Code = cmpOr(fallbackCodes[resp.StatusCode], "GENERAL_ERROR")
 		e.Message = strings.TrimSpace(string(data))

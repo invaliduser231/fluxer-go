@@ -1,10 +1,8 @@
 package fluxertest
 
 import (
-	"cmp"
 	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/invaliduser231/fluxer-go"
@@ -18,7 +16,7 @@ func (s *Server) command(c *conn, op int, d json.RawMessage) bool {
 	switch op {
 	case 4:
 		s.voiceCommand(c, sess, d)
-	case 3, 14:
+	case 3, 13, 14:
 	case 8:
 		var r fluxer.RequestMembers
 		_ = json.Unmarshal(d, &r)
@@ -38,8 +36,96 @@ func (s *Server) command(c *conn, op int, d json.RawMessage) bool {
 		}
 		s.mu.Unlock()
 		s.dispatchTo(sess, "GUILD_COUNTS_UPDATE", fluxer.GuildCountsUpdate{Counts: counts, Nonce: r.Nonce})
+	case 16:
+		s.channelCounts(sess, d)
+	case 18, 19, 20, 21, 22:
+		return s.streamCommand(sess, op, d)
+	case 28:
+		s.forumUnreads(sess, d)
+	case 31:
+		return s.soundboardSounds(sess, d)
 	default:
 		return false
+	}
+	return true
+}
+
+func (s *Server) channelCounts(sess *session, d json.RawMessage) {
+	var r struct {
+		GuildID    string   `json:"guild_id"`
+		ChannelIDs []string `json:"channel_ids"`
+		Nonce      string   `json:"nonce"`
+	}
+	_ = json.Unmarshal(d, &r)
+	counts := []fluxer.ChannelMemberCount{}
+	s.mu.Lock()
+	for _, id := range r.ChannelIDs {
+		ch, ok := s.Channels[id]
+		if !ok || ch.GuildID != r.GuildID || ch.IsThread() {
+			continue
+		}
+		n := fluxer.ChannelMemberCount{GuildID: r.GuildID, ChannelID: id, MemberCount: len(s.gs.members[r.GuildID]), OnlineCount: 1}
+		if ch.Type == fluxer.ChannelStage {
+			n.ListenerCount = new(int)
+		}
+		counts = append(counts, n)
+	}
+	s.mu.Unlock()
+	s.dispatchTo(sess, "CHANNEL_MEMBER_COUNTS_UPDATE", fluxer.ChannelMemberCountsUpdate{Counts: counts, Nonce: r.Nonce})
+}
+
+func (s *Server) forumUnreads(sess *session, d json.RawMessage) {
+	var r fluxer.ForumUnreadsRequest
+	_ = json.Unmarshal(d, &r)
+	out := fluxer.ForumUnreads{GuildID: r.GuildID, ChannelID: r.ChannelID, Threads: []fluxer.ForumUnread{}}
+	s.mu.Lock()
+	for _, t := range r.Threads {
+		if s.Channels[t.ThreadID].ParentID != r.ChannelID {
+			continue
+		}
+		u := fluxer.ForumUnread{ThreadID: t.ThreadID, Missing: t.AckMessageID == ""}
+		for _, m := range s.messages[t.ThreadID] {
+			if !u.Missing && u.Count < 25 && compareIDs(m.ID, t.AckMessageID) > 0 {
+				u.Count++
+			}
+		}
+		out.Threads = append(out.Threads, u)
+	}
+	s.mu.Unlock()
+	s.dispatchTo(sess, "FORUM_UNREADS", out)
+}
+
+// SetSoundboardSounds sets the soundboard sounds of a guild and turns the soundboard on, so that
+// Session.RequestSoundboardSounds gets an answer. Until the first call the server closes the
+// connection with 4001, like an instance without a soundboard.
+func (s *Server) SetSoundboardSounds(guildID string, sounds ...fluxer.SoundboardSound) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vs.sounds == nil {
+		s.vs.sounds = map[string][]fluxer.SoundboardSound{}
+	}
+	s.vs.sounds[guildID] = slices.Clone(sounds)
+}
+
+func (s *Server) soundboardSounds(sess *session, d json.RawMessage) bool {
+	var r struct {
+		GuildIDs []string `json:"guild_ids"`
+	}
+	_ = json.Unmarshal(d, &r)
+	s.mu.Lock()
+	on := s.vs.sounds != nil
+	var out []fluxer.SoundboardSounds
+	for _, id := range r.GuildIDs {
+		if _, ok := s.gs.guilds[id]; ok {
+			out = append(out, fluxer.SoundboardSounds{GuildID: id, Sounds: append([]fluxer.SoundboardSound{}, s.vs.sounds[id]...)})
+		}
+	}
+	s.mu.Unlock()
+	if !on {
+		return false
+	}
+	for _, e := range out {
+		s.dispatchTo(sess, "SOUNDBOARD_SOUNDS", e)
 	}
 	return true
 }
@@ -94,92 +180,4 @@ func (s *Server) Commands(op int) []json.RawMessage {
 		}
 	}
 	return out
-}
-
-type voiceState struct {
-	endpoint string
-	refuse   string
-	states   map[string]fluxer.VoiceState
-	next     int
-}
-
-// SetVoiceEndpoint sets the endpoint sent in VOICE_SERVER_UPDATE. The default is
-// wss://voice.fluxer.invalid.
-func (s *Server) SetVoiceEndpoint(url string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.vs.endpoint = url
-}
-
-// RefuseNextVoice makes the server answer the next voice state command with a
-// gateway error carrying code instead of applying it.
-func (s *Server) RefuseNextVoice(code string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.vs.refuse = code
-}
-
-// VoiceStates returns the bot's current voice states sorted by connection ID.
-func (s *Server) VoiceStates() []fluxer.VoiceState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := []fluxer.VoiceState{}
-	for _, v := range s.vs.states {
-		out = append(out, v)
-	}
-	slices.SortFunc(out, func(a, b fluxer.VoiceState) int { return strings.Compare(a.ConnectionID, b.ConnectionID) })
-	return out
-}
-
-func (s *Server) voiceCommand(c *conn, sess *session, d json.RawMessage) {
-	var cmd struct {
-		GuildID      *string `json:"guild_id"`
-		ChannelID    *string `json:"channel_id"`
-		ConnectionID *string `json:"connection_id"`
-		SelfMute     bool    `json:"self_mute"`
-		SelfDeaf     bool    `json:"self_deaf"`
-	}
-	_ = json.Unmarshal(d, &cmd)
-	s.mu.Lock()
-	if s.vs.states == nil {
-		s.vs.states = map[string]fluxer.VoiceState{}
-	}
-	if code := s.vs.refuse; code != "" {
-		s.vs.refuse = ""
-		s.mu.Unlock()
-		c.send(map[string]any{"op": 12, "d": map[string]string{"code": code, "message": "refused"}})
-		return
-	}
-	guild := deref(cmd.GuildID)
-	id := deref(cmd.ConnectionID)
-	if id == "" && cmd.ChannelID != nil {
-		s.vs.next++
-		id = "conn-" + strconv.Itoa(s.vs.next)
-	}
-	old := s.vs.states[id]
-	state := fluxer.VoiceState{
-		GuildID: guild, ChannelID: deref(cmd.ChannelID), UserID: s.User.ID, ConnectionID: id, SessionID: sess.id,
-		SelfMute: cmd.SelfMute, SelfDeaf: cmd.SelfDeaf, Version: old.Version + 1,
-	}
-	grant := state.ChannelID != "" && old.ChannelID != state.ChannelID
-	if state.ChannelID == "" {
-		delete(s.vs.states, id)
-	} else {
-		s.vs.states[id] = state
-	}
-	endpoint := cmp.Or(s.vs.endpoint, "wss://voice.fluxer.invalid")
-	s.mu.Unlock()
-	s.dispatchTo(sess, "VOICE_STATE_UPDATE", state)
-	if grant {
-		s.dispatchTo(sess, "VOICE_SERVER_UPDATE", fluxer.VoiceServerUpdate{
-			Token: "voice-token-" + id, Endpoint: endpoint, ConnectionID: id, ChannelID: state.ChannelID, GuildID: guild,
-		})
-	}
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }

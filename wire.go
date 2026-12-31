@@ -12,6 +12,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// encoderWindow stays below the 2 MiB window the gateway accepts and above its message limit.
+const encoderWindow = 1 << 17
+
 type wire struct {
 	ws       *websocket.Conn
 	compress bool
@@ -62,7 +65,7 @@ func (w *wire) read(ctx context.Context) (payload, error) {
 }
 
 func (w *wire) startCompression(ctx context.Context, first []byte) error {
-	enc, err := zstd.NewWriter(&w.out, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedFastest))
+	enc, err := zstd.NewWriter(&w.out, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(encoderWindow))
 	if err != nil {
 		return err
 	}

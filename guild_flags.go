@@ -55,6 +55,7 @@ const (
 	OperationSendMessage       = 1 << 4
 	OperationReactions         = 1 << 5
 	OperationMemberListUpdates = 1 << 6
+	OperationPolls             = 1 << 7
 )
 
 // Guild feature flags as found in Guild.Features.
@@ -77,6 +78,8 @@ const (
 	FeatureHideOwnerCrown                 = "HIDE_OWNER_CROWN"
 	FeatureMoreEmoji                      = "MORE_EMOJI"
 	FeatureMoreStickers                   = "MORE_STICKERS"
+	FeatureMoreSoundboard                 = "MORE_SOUNDBOARD"
+	FeatureSoundboard                     = "SOUNDBOARD"
 	FeatureUnlimitedEmoji                 = "UNLIMITED_EMOJI"
 	FeatureUnlimitedStickers              = "UNLIMITED_STICKERS"
 	FeatureExpressionPurgeAllowed         = "EXPRESSION_PURGE_ALLOWED"
@@ -86,6 +89,7 @@ const (
 	FeatureVerified                       = "VERIFIED"
 	FeatureVIPVoice                       = "VIP_VOICE"
 	FeatureVoiceE2EE                      = "VOICE_E2EE"
+	FeatureFluxerVoice                    = "FLUXER_VOICE"
 	FeatureUnavailableForEveryone         = "UNAVAILABLE_FOR_EVERYONE"
 	FeatureUnavailableForEveryoneButStaff = "UNAVAILABLE_FOR_EVERYONE_BUT_STAFF"
 	FeatureUnavailableHidden              = "UNAVAILABLE_HIDDEN"
@@ -94,4 +98,11 @@ const (
 	FeatureVeryLargeGuild                 = "VERY_LARGE_GUILD"
 	FeatureAnnouncementChannelsDisabled   = "ANNOUNCEMENT_CHANNELS_DISABLED"
 	FeatureVisitsEnabled                  = "VISITS_ENABLED"
+	FeatureMemberDMsDisabled              = "MEMBER_DMS_DISABLED"
+	FeaturePlannedJoinWaves               = "PLANNED_JOIN_WAVES"
+	FeatureStageChannels                  = "STAGE_CHANNELS"
+	FeatureStageChannelsDisabled          = "STAGE_CHANNELS_DISABLED"
+	FeatureSelfAssignableRoles            = "SELF_ASSIGNABLE_ROLES"
+	FeatureSelfAssignableRolesEnabled     = "SELF_ASSIGNABLE_ROLES_ENABLED"
+	FeaturePolls                          = "POLLS"
 )

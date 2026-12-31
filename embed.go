@@ -2,6 +2,20 @@ package fluxer
 
 import "time"
 
+// Embed types for Embed.Type. Embeds sent by bots are EmbedRich, the others are generated from
+// links. EmbedPollResult is the embed of a MessagePollResult message.
+const (
+	EmbedRich       = "rich"
+	EmbedArticle    = "article"
+	EmbedLink       = "link"
+	EmbedImage      = "image"
+	EmbedVideo      = "video"
+	EmbedAudio      = "audio"
+	EmbedGIFV       = "gifv"
+	EmbedBluesky    = "bluesky"
+	EmbedPollResult = "poll_result"
+)
+
 // Embed is rich content attached to a message. Timestamp is an RFC 3339 string; use
 // SetTimestamp to fill it from a time.Time. Color is nil when no color is set. HTML, NSFW
 // and Children are only set on embeds Fluxer generates from links: HTML is sanitized

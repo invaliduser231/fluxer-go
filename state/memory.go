@@ -167,6 +167,9 @@ type MemoryStore struct {
 	voice     *MemoryTable[fluxer.VoiceState]
 	emojis    *MemoryTable[fluxer.Emoji]
 	stickers  *MemoryTable[fluxer.Sticker]
+	sounds    *MemoryTable[fluxer.SoundboardSound]
+	stages    *MemoryTable[fluxer.StageInstance]
+	counts    *MemoryTable[fluxer.StageCounts]
 	users     *MemoryTable[fluxer.User]
 	presences *MemoryTable[fluxer.Presence]
 	messages  *MemoryTable[fluxer.Message]
@@ -182,6 +185,9 @@ func NewMemoryStore() *MemoryStore {
 		voice:     NewMemoryTable[fluxer.VoiceState](false),
 		emojis:    NewMemoryTable[fluxer.Emoji](false),
 		stickers:  NewMemoryTable[fluxer.Sticker](false),
+		sounds:    NewMemoryTable[fluxer.SoundboardSound](false),
+		stages:    NewMemoryTable[fluxer.StageInstance](false),
+		counts:    NewMemoryTable[fluxer.StageCounts](false),
 		users:     NewMemoryTable[fluxer.User](false),
 		presences: NewMemoryTable[fluxer.Presence](false),
 		messages:  NewMemoryTable[fluxer.Message](true),
@@ -208,6 +214,15 @@ func (s *MemoryStore) Emojis() Table[fluxer.Emoji] { return s.emojis }
 
 // Stickers returns the sticker table.
 func (s *MemoryStore) Stickers() Table[fluxer.Sticker] { return s.stickers }
+
+// SoundboardSounds returns the soundboard sound table.
+func (s *MemoryStore) SoundboardSounds() Table[fluxer.SoundboardSound] { return s.sounds }
+
+// StageInstances returns the live stage table.
+func (s *MemoryStore) StageInstances() Table[fluxer.StageInstance] { return s.stages }
+
+// StageCounts returns the stage count table.
+func (s *MemoryStore) StageCounts() Table[fluxer.StageCounts] { return s.counts }
 
 // Users returns the user table.
 func (s *MemoryStore) Users() Table[fluxer.User] { return s.users }

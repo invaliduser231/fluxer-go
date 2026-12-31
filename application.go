@@ -16,7 +16,7 @@ type Application struct {
 	BotRequireCodeGrant bool     `json:"bot_require_code_grant"`
 	VerifyKey           string   `json:"verify_key,omitempty"`
 	Owner               *User    `json:"owner"`
-	Bot                 *User    `json:"bot,omitempty"`
+	Bot                 *OwnUser `json:"bot,omitempty"`
 	RedirectURIs        []string `json:"redirect_uris,omitempty"`
 }
 

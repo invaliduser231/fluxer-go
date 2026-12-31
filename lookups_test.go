@@ -14,7 +14,11 @@ func TestLookups(t *testing.T) {
 	srv, c := setup(t)
 	srv.Handle("GET /v1/users/{user}/profile", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"user":{"id":"` + r.PathValue("user") + `","username":"anna"},"user_profile":{"bio":"hello"},
-			"guild_member":{"user":{"id":"7"},"roles":["40"]},"timezone_offset":120}`))
+			"guild_member":{"user":{"id":"7"},"roles":["40"]},"timezone_offset":120,
+			"guild_member_profile":{"bio":"here","pronouns":null,"banner":null,"accent_color":5},
+			"mutual_guilds":[{"id":"` + r.URL.Query().Get("guild_id") + `","nick":null}],
+			"profile_badges":[{"key":"staff","kind":"staff","label":"Staff","asset":"ab","asset_url":null,"aspect_ratio":null,"caption":null,"href":null}],
+			"premium_type":0,"operator_pass_since":null}`))
 	})
 	srv.Handle("GET /v1/users/check-tag", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"taken":` + strconv.FormatBool(r.URL.Query().Get("discriminator") == "0001") + `}`))
@@ -23,12 +27,15 @@ func TestLookups(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"900","name":"Relay","redirect_uris":[],"scopes":["bot"],"bot_public":true,"bot":{"id":"1000","username":"testbot"}}`))
 	})
 	ctx := context.Background()
-	p, err := c.UserProfile(ctx, "7", "3")
+	p, err := c.UserProfile(ctx, "7", fluxer.ProfileQuery{GuildID: "3", MutualGuilds: true})
 	if err != nil || p.User.Username != "anna" || p.Bio() != "hello" || p.Member.Roles[0] != "40" || *p.TimezoneOffset != 120 {
 		t.Fatalf("got %+v, %v", p, err)
 	}
-	if path := srv.Requests()[0].Path; path != "/v1/users/7/profile" {
-		t.Errorf("path %s", path)
+	if p.MemberProfile.Bio != "here" || *p.MemberProfile.AccentColor != 5 || p.MutualGuilds[0].ID != "3" || p.Badges[0].Asset != "ab" {
+		t.Errorf("got %+v", p)
+	}
+	if r := srv.Requests()[0]; r.Path != "/v1/users/7/profile" || r.Query.Get("with_mutual_guilds") != "true" || r.Query.Has("with_mutual_friends") {
+		t.Errorf("requested %s with %v", r.Path, r.Query)
 	}
 	if taken, err := c.TagTaken(ctx, "testbot", "0001"); err != nil || !taken {
 		t.Errorf("got %v, %v", taken, err)

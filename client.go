@@ -80,7 +80,8 @@ type nonced interface{ nonce() string }
 // the advertised delay, and 423, 502, 503 and 504 responses after Retry-After or
 // one second, up to MaxRetries times. A POST is only retried on 429, unless body
 // carries a nonce, as a MessageSend with Nonce set does. Transport errors are not
-// retried. A reason set with WithReason is sent as X-Audit-Log-Reason.
+// retried. A reason set with WithReason is sent as X-Audit-Log-Reason. The global rate limit
+// does not apply to webhook routes that carry the webhook token.
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
 	var payload []byte
 	if body != nil {
@@ -132,7 +133,7 @@ func (c *Client) once(ctx context.Context, method, path, route, contentType stri
 		req.Header.Set("Content-Type", contentType)
 	}
 	if reason, ok := ctx.Value(reasonKey{}).(string); ok {
-		req.Header.Set("X-Audit-Log-Reason", reason)
+		req.Header.Set("X-Audit-Log-Reason", strings.ReplaceAll(reason, "%", "%25"))
 	}
 	if h, ok := ctx.Value(headersKey{}).(http.Header); ok {
 		for k, v := range h {
@@ -161,17 +162,16 @@ func (c *Client) once(ctx context.Context, method, path, route, contentType stri
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
 		var rl struct {
-			RetryAfter float64 `json:"retry_after"`
-			Global     bool    `json:"global"`
+			Global bool `json:"global"`
 		}
 		_ = json.Unmarshal(data, &rl)
-		wait := max(cmp.Or(seconds(rl.RetryAfter), seconds(headerFloat(resp.Header, "Retry-After"))), 50*time.Millisecond)
+		e := apiError(resp, data)
+		wait := max(cmp.Or(e.RetryAfter, seconds(headerFloat(resp.Header, "Retry-After"))), 50*time.Millisecond)
 		if rl.Global {
 			c.mu.Lock()
 			c.globalUntil = time.Now().Add(wait)
 			c.mu.Unlock()
 		}
-		e := apiError(resp, data)
 		e.RetryAfter = wait
 		return wait, e
 	case http.StatusLocked, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
@@ -226,7 +226,7 @@ func (c *Client) wait(ctx context.Context, route string) error {
 		key = b
 	}
 	until := c.buckets[key]
-	if c.globalUntil.After(until) {
+	if c.globalUntil.After(until) && !strings.Contains(route, "/:token") {
 		until = c.globalUntil
 	}
 	c.mu.Unlock()
@@ -254,6 +254,9 @@ func headerFloat(h http.Header, key string) float64 {
 	return f
 }
 
+// majorParams names the resources whose IDs have rate limits of their own.
+var majorParams = map[string]bool{"channels": true, "guilds": true, "webhooks": true, "stage-instances": true}
+
 func routeKey(method, path string) string {
 	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
@@ -267,7 +270,7 @@ func routeKey(method, path string) string {
 			parts[i] = ":emoji"
 		case i >= 2 && parts[i-2] == "webhooks":
 			parts[i] = ":token"
-		case prev != "channels" && prev != "guilds" && prev != "webhooks" && isSnowflake(p):
+		case !majorParams[prev] && isSnowflake(p):
 			parts[i] = ":id"
 		}
 	}

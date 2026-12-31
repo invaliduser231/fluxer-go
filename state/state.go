@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/invaliduser231/fluxer-go"
@@ -33,6 +34,8 @@ type Cache struct {
 	listeners     listeners
 	ready         readyState
 	counters      counters
+
+	allStageStates atomic.Bool
 
 	selfMu sync.RWMutex
 	self   fluxer.User
@@ -80,88 +83,6 @@ func (c *Cache) Handle(event string, data json.RawMessage) {
 	}
 }
 
-func eventGuild(e fluxer.Event) string {
-	switch e := e.(type) {
-	case *fluxer.GuildCreate:
-		return e.ID
-	case *fluxer.GuildSync:
-		return e.ID
-	case *fluxer.GuildUpdate:
-		return e.ID
-	case *fluxer.GuildDelete:
-		return e.ID
-	case *fluxer.GuildRoleCreate:
-		return e.GuildID
-	case *fluxer.GuildRoleUpdate:
-		return e.GuildID
-	case *fluxer.GuildRoleUpdateBulk:
-		return e.GuildID
-	case *fluxer.GuildRoleDelete:
-		return e.GuildID
-	case *fluxer.GuildEmojisUpdate:
-		return e.GuildID
-	case *fluxer.GuildStickersUpdate:
-		return e.GuildID
-	case *fluxer.ChannelCreate:
-		return e.GuildID
-	case *fluxer.ChannelUpdate:
-		return e.GuildID
-	case *fluxer.ChannelUpdateBulk:
-		return e.GuildID
-	case *fluxer.ChannelDelete:
-		return e.GuildID
-	case *fluxer.ThreadCreate:
-		return e.GuildID
-	case *fluxer.ThreadUpdate:
-		return e.GuildID
-	case *fluxer.ThreadDelete:
-		return e.GuildID
-	case *fluxer.ThreadListSync:
-		return e.GuildID
-	case *fluxer.ThreadMemberUpdate:
-		return e.GuildID
-	case *fluxer.ThreadMembersUpdate:
-		return e.GuildID
-	case *fluxer.MessageCreate:
-		return e.GuildID
-	case *fluxer.PassiveUpdates:
-		return e.GuildID
-	case *fluxer.GuildMemberAdd:
-		return e.GuildID
-	case *fluxer.GuildMemberUpdate:
-		return e.GuildID
-	case *fluxer.GuildMemberRemove:
-		return e.GuildID
-	case *fluxer.GuildMembersChunk:
-		return e.GuildID
-	case *fluxer.VoiceStateUpdate:
-		return e.GuildID
-	case *fluxer.PresenceUpdate:
-		return e.GuildID
-	case *fluxer.PresenceUpdateBulk:
-		return e.GuildID
-	case *fluxer.MessageUpdate:
-		return e.GuildID
-	case *fluxer.MessageDelete:
-		return e.GuildID
-	case *fluxer.MessageDeleteBulk:
-		return e.GuildID
-	case *fluxer.MessageReactionAdd:
-		return e.GuildID
-	case *fluxer.MessageReactionAddMany:
-		return e.GuildID
-	case *fluxer.MessageReactionRemove:
-		return e.GuildID
-	case *fluxer.MessageReactionRemoveAll:
-		return e.GuildID
-	case *fluxer.MessageReactionRemoveEmoji:
-		return e.GuildID
-	case *fluxer.ChannelPinsUpdate:
-		return e.GuildID
-	}
-	return ""
-}
-
 // Apply updates the cache from a decoded event and then runs the OnChange handlers.
 // Events for the same guild are applied one at a time.
 func (c *Cache) Apply(e fluxer.Event) {
@@ -181,6 +102,8 @@ func (c *Cache) Apply(e fluxer.Event) {
 func (c *Cache) apply(e fluxer.Event) {
 	s := c.store
 	c.applyMessage(e)
+	c.applySoundboard(e)
+	c.applyStage(e)
 	switch e := e.(type) {
 	case *fluxer.Ready:
 		c.selfMu.Lock()
@@ -300,8 +223,9 @@ func (c *Cache) apply(e fluxer.Event) {
 			ch.MemberCount = e.MemberCount
 			for _, tm := range e.AddedMembers {
 				if tm.UserID == self {
-					tm.Member = nil
-					ch.Member = &tm
+					own := tm.ThreadMember
+					own.Member = nil
+					ch.Member = &own
 				}
 			}
 			if slices.Contains(e.RemovedMemberIDs, self) {
@@ -312,12 +236,12 @@ func (c *Cache) apply(e fluxer.Event) {
 	case *fluxer.ChannelRecipientAdd:
 		c.putUser(e.User)
 		if ch, ok := c.channel(e.ChannelID); ok && !slices.ContainsFunc(ch.Recipients, func(u fluxer.User) bool { return u.ID == e.User.ID }) {
-			ch.Recipients = append(ch.Recipients, e.User)
+			ch.Recipients = append(slices.Clone(ch.Recipients), e.User)
 			c.putChannel(ch)
 		}
 	case *fluxer.ChannelRecipientRemove:
 		if ch, ok := c.channel(e.ChannelID); ok {
-			ch.Recipients = slices.DeleteFunc(ch.Recipients, func(u fluxer.User) bool { return u.ID == e.User.ID })
+			ch.Recipients = slices.DeleteFunc(slices.Clone(ch.Recipients), func(u fluxer.User) bool { return u.ID == e.User.ID })
 			c.putChannel(ch)
 		}
 	case *fluxer.MessageCreate:
@@ -364,10 +288,6 @@ func (c *Cache) apply(e fluxer.Event) {
 		}
 	case *fluxer.PresenceUpdate:
 		c.putPresence(e.GuildID, e.Presence)
-	case *fluxer.PresenceUpdateBulk:
-		for _, p := range e.Presences {
-			c.putPresence(e.GuildID, p)
-		}
 	case *fluxer.GuildCountsUpdate:
 		for _, n := range e.Counts {
 			if rec, ok := s.Guilds().Get("", n.GuildID); ok {
@@ -402,6 +322,9 @@ func (c *Cache) dropGuild(id string) {
 	s.VoiceStates().DeleteGroup(id)
 	s.Emojis().DeleteGroup(id)
 	s.Stickers().DeleteGroup(id)
+	s.SoundboardSounds().DeleteGroup(id)
+	s.StageInstances().DeleteGroup(id)
+	s.StageCounts().DeleteGroup(id)
 	s.Presences().DeleteGroup(id)
 	s.Guilds().Delete("", id)
 }
@@ -418,7 +341,7 @@ func (c *Cache) putGuild(gs fluxer.GuildState) {
 	info.ID = gs.ID
 	info.MemberCount, info.OnlineCount = gs.MemberCount, gs.OnlineCount
 	info.Roles, info.Channels, info.Emojis, info.Stickers = nil, nil, nil, nil
-	rec.Guild, rec.Unavailable = info, false
+	rec.Guild, rec.Unavailable, rec.Visiting = info, false, gs.Visiting
 	if gs.JoinedAt != nil {
 		rec.JoinedAt = gs.JoinedAt
 	}
@@ -429,6 +352,17 @@ func (c *Cache) putGuild(gs fluxer.GuildState) {
 	}
 	c.putEmojis(gs.ID, gs.Emojis)
 	c.putStickers(gs.ID, gs.Stickers)
+	s.SoundboardSounds().DeleteGroup(gs.ID)
+	c.setSoundboard(gs.ID, gs.Soundboard)
+	if gs.Soundboard {
+		c.putSounds(gs.ID, gs.SoundboardSounds...)
+	}
+	s.StageInstances().DeleteGroup(gs.ID)
+	for _, st := range gs.StageInstances {
+		c.putStage(gs.ID, st)
+	}
+	s.StageCounts().DeleteGroup(gs.ID)
+	c.putStageCounts(gs.ID, gs.StageCounts...)
 	for chID := range s.Channels().Group(gs.ID) {
 		s.Channels().Delete(gs.ID, chID)
 	}
@@ -536,7 +470,7 @@ func (c *Cache) putVoice(guildID string, v fluxer.VoiceState) {
 		return
 	}
 	key := voiceKey(v)
-	if v.ChannelID == "" {
+	if v.ChannelID == "" || c.silentAudience(v) {
 		c.store.VoiceStates().Delete(guildID, key)
 		if m, ok := c.store.Members().Get(guildID, v.UserID); ok && !c.keepMember(m) {
 			c.store.Members().Delete(guildID, v.UserID)

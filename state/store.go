@@ -38,6 +38,10 @@ type GuildRecord struct {
 	Unavailable bool `json:"unavailable,omitempty"`
 	// JoinedAt is when the bot joined the guild, if the gateway sent it.
 	JoinedAt *time.Time `json:"joined_at,omitempty"`
+	// Soundboard is set while the guild has a soundboard.
+	Soundboard bool `json:"soundboard,omitempty"`
+	// Visiting is set when the account sees the guild without being a member.
+	Visiting bool `json:"visiting,omitempty"`
 }
 
 // Store holds the tables a Cache reads and writes. NewMemoryStore is the default;
@@ -59,6 +63,12 @@ type Store interface {
 	Emojis() Table[fluxer.Emoji]
 	// Stickers holds stickers grouped by guild ID.
 	Stickers() Table[fluxer.Sticker]
+	// SoundboardSounds holds soundboard sounds grouped by guild ID.
+	SoundboardSounds() Table[fluxer.SoundboardSound]
+	// StageInstances holds live stages grouped by guild ID and keyed by channel ID.
+	StageInstances() Table[fluxer.StageInstance]
+	// StageCounts holds participant counts of stages grouped by guild ID and keyed by channel ID.
+	StageCounts() Table[fluxer.StageCounts]
 	// Users holds users under the empty group, keyed by user ID.
 	Users() Table[fluxer.User]
 	// Presences holds presences grouped by guild ID and keyed by user ID.

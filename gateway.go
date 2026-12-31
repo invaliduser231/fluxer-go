@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +30,10 @@ const (
 )
 
 const (
-	statusResumable websocket.StatusCode = 4000
-	closeTimeout                         = 2 * time.Second
+	statusResumable  websocket.StatusCode = 4000
+	closeTimeout                          = 2 * time.Second
+	maxCommandSize                        = 16_384
+	closeRateLimited                      = 4008
 )
 
 var (
@@ -42,9 +43,12 @@ var (
 	// ErrNotConnected is returned by Session.Send and the command methods while the session has no
 	// connection that received READY or RESUMED.
 	ErrNotConnected = errors.New("fluxer: gateway is not connected")
-	errReconnect    = errors.New("fluxer: server requested reconnect")
-	errZombie       = errors.New("fluxer: heartbeat not acknowledged")
-	errNoReady      = errors.New("fluxer: no ready before timeout")
+	// ErrCommandTooLarge is returned by Session.Send and the command methods for a command over
+	// 16,384 bytes, for which Fluxer would close the connection.
+	ErrCommandTooLarge = errors.New("fluxer: gateway command is over 16384 bytes")
+	errReconnect       = errors.New("fluxer: server requested reconnect")
+	errZombie          = errors.New("fluxer: heartbeat not acknowledged")
+	errNoReady         = errors.New("fluxer: no ready before timeout")
 )
 
 // CloseError carries the close code and reason the gateway sent when it closed the connection.
@@ -88,7 +92,10 @@ type Session struct {
 	Compress bool
 	// Presence is the initial presence sent with IDENTIFY.
 	Presence *StatusUpdate
-	// IgnoredEvents lists dispatch names Fluxer should not send to this session.
+	// Properties describes the client in IDENTIFY.
+	Properties IdentifyProperties
+	// IgnoredEvents lists up to 256 dispatch names Fluxer should not send to this session. A
+	// MESSAGE_CREATE that mentions the bot or everyone still arrives.
 	IgnoredEvents []string
 	// Handler receives every dispatch with its name and raw data, and op 12 errors as
 	// GATEWAY_ERROR. It runs on the gateway read goroutine, so a handler that blocks delays all
@@ -103,12 +110,12 @@ type Session struct {
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
 	// ReadyTimeout is how long the session waits for READY or RESUMED before it drops the
-	// connection and starts over, 65 seconds by default. Fluxer holds an IDENTIFY while it is busy
-	// and drops one over the per-IP budget without a reply for 60 seconds, so a shorter timeout
-	// gives up on identifies that would still succeed.
+	// connection and starts over, 65 seconds by default. Fluxer holds an IDENTIFY while it is busy,
+	// so a shorter timeout gives up on identifies that would still succeed.
 	ReadyTimeout time.Duration
 	// Pacer, when set, spaces out IDENTIFY calls, for example across shards that share one identify
-	// limit. Resumes are not paced.
+	// limit. The session waits for it before it connects, because Fluxer closes a connection that
+	// does not identify in time. Resumes are not paced.
 	Pacer *Pacer
 	// Observe is called at connection milestones with one of connect, connect_failed, identify,
 	// resume or disconnect.
@@ -124,6 +131,7 @@ type Session struct {
 	latency   time.Duration
 	user      User
 	live      *wire
+	notBefore time.Time
 }
 
 type payload struct {
@@ -166,11 +174,15 @@ func (s *Session) Latency() time.Duration {
 
 // Run connects to the gateway and keeps the session alive until ctx ends. After a dropped
 // connection it waits with jittered backoff and reconnects, resuming when it holds a session ID.
-// Close code 4007 discards the session so the next attempt identifies. Run returns ctx.Err() once
-// ctx ends, ErrInvalidToken when a new session is closed with 4004, a *BanError when the handshake
-// reports an IP ban, and a *CloseError for close codes 4001, 4002, 4003, 4005, 4010, 4011 and 4012,
-// which point at a client bug or a setting that another attempt would not fix. Every other error
-// leads to another attempt.
+// Close code 4007 discards the session so the next attempt identifies. When Fluxer refuses an
+// IDENTIFY because the shard started too many sessions, the next one waits as long as the
+// RATE_LIMITED event asks for.
+//
+// Run returns ctx.Err() once ctx ends, ErrInvalidToken when a new session is closed with 4004 and a
+// *BanError when the handshake reports an IP ban. It returns a *CloseError for the close codes 4010,
+// 4011 and 4012, and for 4001, 4002 and 4005 before the session is ready, because another attempt
+// would fail the same way. After READY these three only mean that Fluxer refused a command, so the
+// session resumes. Every other error leads to another attempt.
 func (s *Session) Run(ctx context.Context) error {
 	backoff := s.minBackoff()
 	for {
@@ -191,8 +203,12 @@ func (s *Session) Run(ctx context.Context) error {
 					return ErrInvalidToken
 				}
 				s.Restore(Checkpoint{})
-			case 4001, 4002, 4003, 4005, 4010, 4011, 4012:
+			case 4010, 4011, 4012:
 				return ce
+			case 4001, 4002, 4005:
+				if !ready {
+					return ce
+				}
 			case 4007:
 				s.Restore(Checkpoint{})
 			}
@@ -200,7 +216,7 @@ func (s *Session) Run(ctx context.Context) error {
 		if resuming && errors.Is(err, errNoReady) {
 			s.Restore(Checkpoint{})
 		}
-		if ready {
+		if ready && (ce == nil || ce.Code != closeRateLimited) {
 			backoff = s.minBackoff()
 		}
 		s.log().Warn("gateway connection ended", "err", err)
@@ -212,6 +228,11 @@ func (s *Session) Run(ctx context.Context) error {
 }
 
 func (s *Session) connect(parent context.Context) (bool, error) {
+	if s.Checkpoint().SessionID == "" {
+		if err := s.pace(parent); err != nil {
+			return false, err
+		}
+	}
 	u, err := gatewayURL(cmp.Or(s.URL, DefaultGateway), s.Compress)
 	if err != nil {
 		return false, err
@@ -263,12 +284,17 @@ func (s *Session) connect(parent context.Context) (bool, error) {
 	hb := &beat{}
 	awaiting := make(chan bool)
 	go s.watchReady(ctx, cancel, awaiting)
-	signal := func(isReady bool) {
-		hb.setReady(isReady)
+	awaitReady := func(on bool) {
 		select {
-		case awaiting <- isReady:
+		case awaiting <- on:
 		case <-ctx.Done():
 		}
+	}
+	setReady := func() {
+		ready = true
+		hb.setReady(true)
+		awaitReady(false)
+		s.setLive(conn)
 	}
 
 	beatErr := make(chan error, 1)
@@ -310,13 +336,11 @@ func (s *Session) connect(parent context.Context) (bool, error) {
 				s.mu.Lock()
 				s.sessionID, s.user = r.SessionID, r.User
 				s.mu.Unlock()
-				ready = true
-				signal(true)
-				s.setLive(conn)
+				setReady()
 			case "RESUMED":
-				ready = true
-				signal(true)
-				s.setLive(conn)
+				setReady()
+			case "RATE_LIMITED":
+				s.holdIdentify(p.D)
 			}
 			if s.Handler != nil {
 				s.Handler(p.T, p.D)
@@ -340,19 +364,24 @@ func (s *Session) connect(parent context.Context) (bool, error) {
 		case opInvalidSession:
 			s.setLive(nil)
 			s.Restore(Checkpoint{})
+			ready = false
+			hb.setReady(false)
+			awaitReady(false)
 			if err := sleep(ctx, s.minBackoff()); err != nil {
-				return ready, err
+				return false, err
+			}
+			if err := s.pace(ctx); err != nil {
+				return false, err
 			}
 			if err := s.identify(ctx, conn); err != nil {
-				return ready, err
+				return false, err
 			}
-			ready = false
-			signal(false)
+			awaitReady(true)
 		}
 	}
 }
 
-func (s *Session) watchReady(ctx context.Context, cancel func(), events <-chan bool) {
+func (s *Session) watchReady(ctx context.Context, cancel func(), awaiting <-chan bool) {
 	t := time.NewTimer(s.readyTimeout())
 	defer t.Stop()
 	waiting := true
@@ -360,8 +389,7 @@ func (s *Session) watchReady(ctx context.Context, cancel func(), events <-chan b
 		select {
 		case <-ctx.Done():
 			return
-		case ready := <-events:
-			waiting = !ready
+		case waiting = <-awaiting:
 			t.Reset(s.readyTimeout())
 		case <-t.C:
 			if !waiting {
@@ -383,16 +411,8 @@ func (s *Session) authenticate(ctx context.Context, conn *wire) error {
 }
 
 func (s *Session) identify(ctx context.Context, conn *wire) error {
-	if s.Pacer != nil {
-		if err := s.Pacer.Wait(ctx); err != nil {
-			return err
-		}
-	}
 	s.observe("identify")
-	d := map[string]any{
-		"token":      s.token(),
-		"properties": map[string]string{"os": runtime.GOOS, "browser": "fluxer-go", "device": "fluxer-go"},
-	}
+	d := map[string]any{"token": s.token(), "properties": s.Properties.withDefaults()}
 	if len(s.IgnoredEvents) > 0 {
 		d["ignored_events"] = s.IgnoredEvents
 	}
@@ -415,6 +435,9 @@ func (s *Session) send(ctx context.Context, conn *wire, op int, d any) error {
 	}{op, d})
 	if err != nil {
 		return err
+	}
+	if len(data) > maxCommandSize {
+		return ErrCommandTooLarge
 	}
 	return conn.write(ctx, data)
 }

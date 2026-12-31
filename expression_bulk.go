@@ -35,7 +35,7 @@ type ExpressionMetadata struct {
 	AllowCloning bool   `json:"allow_cloning"`
 }
 
-// ExpressionSource is the guild an emoji or sticker comes from.
+// ExpressionSource is the guild an emoji, sticker or soundboard sound comes from.
 type ExpressionSource struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`

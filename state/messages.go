@@ -116,6 +116,7 @@ func sameEmoji(a, b fluxer.ReactionEmoji) bool {
 func (c *Cache) addReaction(channelID, messageID, userID string, emoji fluxer.ReactionEmoji) {
 	me := userID == c.Self().ID
 	c.editMessage(channelID, messageID, func(m *fluxer.Message) {
+		m.Reactions = slices.Clone(m.Reactions)
 		for i := range m.Reactions {
 			if sameEmoji(m.Reactions[i].Emoji, emoji) {
 				m.Reactions[i].Count++
@@ -130,6 +131,7 @@ func (c *Cache) addReaction(channelID, messageID, userID string, emoji fluxer.Re
 func (c *Cache) removeReaction(channelID, messageID, userID string, emoji fluxer.ReactionEmoji) {
 	me := userID == c.Self().ID
 	c.editMessage(channelID, messageID, func(m *fluxer.Message) {
+		m.Reactions = slices.Clone(m.Reactions)
 		for i := range m.Reactions {
 			if !sameEmoji(m.Reactions[i].Emoji, emoji) {
 				continue
@@ -144,6 +146,39 @@ func (c *Cache) removeReaction(channelID, messageID, userID string, emoji fluxer
 			return
 		}
 	})
+}
+
+func (c *Cache) countVotes(channelID, messageID string, by int, votes ...fluxer.PollVote) {
+	c.editMessage(channelID, messageID, func(m *fluxer.Message) {
+		if m.Poll == nil {
+			return
+		}
+		poll, results := *m.Poll, fluxer.PollResults{}
+		if poll.Results != nil {
+			results = *poll.Results
+		}
+		results.AnswerCounts = slices.Clone(results.AnswerCounts)
+		for _, v := range votes {
+			results.TotalVotes = max(results.TotalVotes+by, 0)
+			if v.AnswerID != 0 {
+				results.AnswerCounts = countAnswer(results.AnswerCounts, v.AnswerID, by)
+			}
+		}
+		poll.Results = &results
+		m.Poll = &poll
+	})
+}
+
+func countAnswer(counts []fluxer.PollAnswerCount, answerID, by int) []fluxer.PollAnswerCount {
+	i := slices.IndexFunc(counts, func(n fluxer.PollAnswerCount) bool { return n.ID == answerID })
+	if i < 0 {
+		counts = append(counts, fluxer.PollAnswerCount{ID: answerID})
+		i = len(counts) - 1
+	}
+	if counts[i].Count += by; counts[i].Count <= 0 {
+		return slices.Delete(counts, i, i+1)
+	}
+	return counts
 }
 
 func (c *Cache) applyMessage(e fluxer.Event) {
@@ -172,8 +207,16 @@ func (c *Cache) applyMessage(e fluxer.Event) {
 		c.editMessage(e.ChannelID, e.MessageID, func(m *fluxer.Message) { m.Reactions = nil })
 	case *fluxer.MessageReactionRemoveEmoji:
 		c.editMessage(e.ChannelID, e.MessageID, func(m *fluxer.Message) {
-			m.Reactions = slices.DeleteFunc(m.Reactions, func(r fluxer.MessageReaction) bool { return sameEmoji(r.Emoji, e.Emoji) })
+			m.Reactions = slices.DeleteFunc(slices.Clone(m.Reactions), func(r fluxer.MessageReaction) bool { return sameEmoji(r.Emoji, e.Emoji) })
 		})
+	case *fluxer.MessagePollVoteAdd:
+		c.countVotes(e.ChannelID, e.MessageID, 1, e.PollVote)
+	case *fluxer.MessagePollVoteRemove:
+		c.countVotes(e.ChannelID, e.MessageID, -1, e.PollVote)
+	case *fluxer.MessagePollVoteAddMany:
+		c.countVotes(e.ChannelID, e.MessageID, 1, e.Votes...)
+	case *fluxer.MessagePollVoteRemoveMany:
+		c.countVotes(e.ChannelID, e.MessageID, -1, e.Votes...)
 	case *fluxer.ChannelPinsUpdate:
 		if ch, ok := c.channel(e.ChannelID); ok {
 			ch.LastPinTimestamp = e.LastPinTimestamp

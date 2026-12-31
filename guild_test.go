@@ -116,11 +116,17 @@ func TestBans(t *testing.T) {
 	if err != nil || len(bans) != 1 || bans[0].User.ID != "7" || bans[0].Reason != "spam" || !srv.Banned("3", "7") {
 		t.Errorf("got %+v, %v", bans, err)
 	}
+	if b, err := c.GuildBan(ctx, "3", "7"); err != nil || b.Reason != "spam" {
+		t.Errorf("got %+v, %v", b, err)
+	}
 	if err := c.Unban(ctx, "3", "7"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.GuildBan(ctx, "3", "7"); fluxer.ErrorCode(err) != fluxer.CodeUnknownBan {
+		t.Errorf("got %v", err)
+	}
 	var apiErr *fluxer.APIError
-	if err := c.Unban(ctx, "3", "7"); !errors.As(err, &apiErr) || apiErr.Code != "USER_IS_NOT_BANNED" {
+	if err := c.Unban(ctx, "3", "7"); !errors.As(err, &apiErr) || apiErr.Errors[0].Code != "USER_IS_NOT_BANNED" {
 		t.Errorf("got %v", err)
 	}
 }

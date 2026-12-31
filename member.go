@@ -9,7 +9,9 @@ import (
 )
 
 // Member is a user's membership in a guild. User may be nil in payloads that omit it,
-// and GuildID is only set in some gateway events.
+// and GuildID is only set in some gateway events. MentionReplyFlags is the reply mention
+// preference in this guild, nil when the user's own one applies. MentionFlags is the same without
+// MentionNoWarning, kept for older clients.
 type Member struct {
 	User                       *User      `json:"user,omitempty"`
 	Nick                       *string    `json:"nick,omitempty"`
@@ -23,6 +25,7 @@ type Member struct {
 	CommunicationDisabledUntil *time.Time `json:"communication_disabled_until,omitempty"`
 	ProfileFlags               int        `json:"profile_flags,omitempty"`
 	MentionFlags               int        `json:"mention_flags,omitempty"`
+	MentionReplyFlags          *int       `json:"mention_reply_flags,omitempty"`
 	GuildID                    string     `json:"guild_id,omitempty"`
 }
 
@@ -52,12 +55,15 @@ func MemberAvatarURL(media, guildID, userID, hash string) string {
 	return media + "/guilds/" + guildID + "/users/" + userID + "/avatars/" + hash + ".webp"
 }
 
-// Reply mention preferences for Member.MentionFlags and User.MentionFlags: whether the
-// user wants to be pinged when someone replies to them.
+// Reply mention preferences for User.MentionReplyFlags, Member.MentionReplyFlags and
+// MemberEdit.MentionFlags: whether the user wants to be pinged when someone replies to them.
+// MentionNoWarning is a bit on top of the other two that turns off the warning other users get
+// when they go against the preference.
 const (
 	MentionNoPreference = 0
 	MentionPreferred    = 1
 	MentionNotPreferred = 2
+	MentionNoWarning    = 1 << 2
 )
 
 // Profile flags for Member.ProfileFlags, set when the guild avatar or banner of the member
@@ -68,8 +74,10 @@ const (
 )
 
 // MemberEdit holds the fields to change on a member. Only non-nil fields are sent.
-// CommunicationDisabledUntil cannot be cleared through this struct; use SetTimeout with
-// a zero time to lift a timeout. ChannelID moves the member to another voice channel.
+// SetTimeout sets or lifts a timeout. ChannelID moves the member to another voice channel. A
+// pointer to an empty string clears a text field, disconnects the member from voice in ChannelID
+// and lifts the timeout in CommunicationDisabledUntil. Null lists the JSON names of other fields
+// to reset, for example "accent_color".
 // Avatar, Banner, Bio, Pronouns and AccentColor set the guild profile, Avatar and Banner
 // as data URIs; they are mostly useful for the bot's own profile with ModifyCurrentMember.
 type MemberEdit struct {
@@ -88,6 +96,13 @@ type MemberEdit struct {
 	TimeoutReason              *string   `json:"timeout_reason,omitempty"`
 	ChannelID                  *string   `json:"channel_id,omitempty"`
 	ConnectionID               *string   `json:"connection_id,omitempty"`
+	Null                       []string  `json:"-"`
+}
+
+// MarshalJSON encodes the edit with the fields in Null set to null.
+func (e MemberEdit) MarshalJSON() ([]byte, error) {
+	type plain MemberEdit
+	return encodeEdit(plain(e), e.Null)
 }
 
 // Join sources for MemberSearch.JoinSourceTypes and MemberSearchExtra.JoinSourceType.
@@ -222,12 +237,14 @@ func (c *Client) RemoveMember(ctx context.Context, guildID, userID string) error
 	return c.Do(ctx, http.MethodDelete, membersPath(guildID)+"/"+userID, nil, nil)
 }
 
-// AddMemberRole grants a role to a guild member.
+// AddMemberRole grants a role to a guild member. With @me as userID the current user picks a
+// self-assignable role.
 func (c *Client) AddMemberRole(ctx context.Context, guildID, userID, roleID string) error {
 	return c.Do(ctx, http.MethodPut, membersPath(guildID)+"/"+userID+"/roles/"+roleID, nil, nil)
 }
 
-// RemoveMemberRole takes a role away from a guild member.
+// RemoveMemberRole takes a role away from a guild member. With @me as userID the current user
+// gives back a self-assignable role.
 func (c *Client) RemoveMemberRole(ctx context.Context, guildID, userID, roleID string) error {
 	return c.Do(ctx, http.MethodDelete, membersPath(guildID)+"/"+userID+"/roles/"+roleID, nil, nil)
 }

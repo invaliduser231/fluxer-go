@@ -94,7 +94,7 @@ func (s *Server) guildRoutes() {
 	s.Handle("GET /v1/guilds/{guild}", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
 		writeJSON(w, g)
 	}))
-	s.Handle("GET /v1/users/@me/guilds", func(w http.ResponseWriter, r *http.Request) {
+	botGuilds := s.auth(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		out := []fluxer.Guild{}
 		for _, g := range s.gs.guilds {
@@ -104,13 +104,25 @@ func (s *Server) guildRoutes() {
 		slices.SortFunc(out, func(a, b fluxer.Guild) int { return compareIDs(a.ID, b.ID) })
 		writeJSON(w, out)
 	})
+	s.HandleRaw("GET /v1/users/@me/guilds", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.bearerUser(r); !ok {
+			botGuilds(w, r)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, append([]fluxer.Guild{}, s.oauth.guilds...))
+	})
 	s.Handle("GET /v1/guilds/{guild}/roles", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
 		writeJSON(w, append([]fluxer.Role{}, g.Roles...))
 	}))
 	s.Handle("POST /v1/guilds/{guild}/roles", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
 		var body fluxer.NewRole
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		role := fluxer.Role{ID: s.newID(), Name: body.Name, Color: body.Color, Permissions: body.Permissions, Position: len(g.Roles)}
+		role := fluxer.Role{ID: s.newID(), Name: body.Name, Color: body.Color, Permissions: body.Permissions, Position: len(g.Roles), UnicodeEmoji: body.UnicodeEmoji}
+		if body.Icon != "" {
+			role.Icon = s.newID()
+		}
 		g.Roles = append(g.Roles, role)
 		writeJSON(w, role)
 	}))
@@ -137,6 +149,15 @@ func (s *Server) guildRoutes() {
 		}
 		if body.Mentionable != nil {
 			role.Mentionable = *body.Mentionable
+		}
+		if body.UnicodeEmoji != nil {
+			role.UnicodeEmoji = *body.UnicodeEmoji
+		}
+		if body.Icon != nil {
+			role.Icon = ""
+			if *body.Icon != "" {
+				role.Icon = s.newID()
+			}
 		}
 		writeJSON(w, role)
 	}))
@@ -227,7 +248,11 @@ func (s *Server) memberRoutes(withGuild func(func(http.ResponseWriter, *http.Req
 			_ = json.Unmarshal(raw, &m.AccentColor)
 		}
 		if raw, ok := body["mention_flags"]; ok {
-			_ = json.Unmarshal(raw, &m.MentionFlags)
+			_ = json.Unmarshal(raw, &m.MentionReplyFlags)
+			m.MentionFlags = 0
+			if m.MentionReplyFlags != nil {
+				m.MentionFlags = *m.MentionReplyFlags &^ fluxer.MentionNoWarning
+			}
 		}
 		if raw, ok := body["communication_disabled_until"]; ok {
 			var until *time.Time
@@ -257,6 +282,14 @@ func (s *Server) memberRoutes(withGuild func(func(http.ResponseWriter, *http.Req
 		}
 		writeJSON(w, out)
 	}))
+	s.Handle("GET /v1/guilds/{guild}/bans/{user}", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
+		b, ok := s.gs.bans[g.ID][r.PathValue("user")]
+		if !ok {
+			writeError(w, http.StatusNotFound, "UNKNOWN_BAN", "Unknown ban")
+			return
+		}
+		writeJSON(w, b)
+	}))
 	s.Handle("PUT /v1/guilds/{guild}/bans/{user}", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
 		var body fluxer.BanOptions
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -270,7 +303,10 @@ func (s *Server) memberRoutes(withGuild func(func(http.ResponseWriter, *http.Req
 	}))
 	s.Handle("DELETE /v1/guilds/{guild}/bans/{user}", withGuild(func(w http.ResponseWriter, r *http.Request, g *fluxer.Guild) {
 		if _, ok := s.gs.bans[g.ID][r.PathValue("user")]; !ok {
-			writeError(w, http.StatusNotFound, "USER_IS_NOT_BANNED", "User is not banned")
+			writeStatus(w, http.StatusBadRequest, map[string]any{
+				"code": fluxer.CodeInvalidFormBody, "message": "Invalid form body.",
+				"errors": []fluxer.FieldError{{Path: "user_id", Code: "USER_IS_NOT_BANNED", Message: "User is not banned"}},
+			})
 			return
 		}
 		delete(s.gs.bans[g.ID], r.PathValue("user"))

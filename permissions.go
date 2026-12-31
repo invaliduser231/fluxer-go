@@ -13,47 +13,53 @@ type Permissions uint64
 
 // Permission bits used by the Fluxer API.
 const (
-	PermCreateInstantInvite   Permissions = 1 << 0
-	PermKickMembers           Permissions = 1 << 1
-	PermBanMembers            Permissions = 1 << 2
-	PermAdministrator         Permissions = 1 << 3
-	PermManageChannels        Permissions = 1 << 4
-	PermManageGuild           Permissions = 1 << 5
-	PermAddReactions          Permissions = 1 << 6
-	PermViewAuditLog          Permissions = 1 << 7
-	PermPrioritySpeaker       Permissions = 1 << 8
-	PermStream                Permissions = 1 << 9
-	PermViewChannel           Permissions = 1 << 10
-	PermSendMessages          Permissions = 1 << 11
-	PermSendTTSMessages       Permissions = 1 << 12
-	PermManageMessages        Permissions = 1 << 13
-	PermEmbedLinks            Permissions = 1 << 14
-	PermAttachFiles           Permissions = 1 << 15
-	PermReadMessageHistory    Permissions = 1 << 16
-	PermMentionEveryone       Permissions = 1 << 17
-	PermUseExternalEmojis     Permissions = 1 << 18
-	PermConnect               Permissions = 1 << 20
-	PermSpeak                 Permissions = 1 << 21
-	PermMuteMembers           Permissions = 1 << 22
-	PermDeafenMembers         Permissions = 1 << 23
-	PermMoveMembers           Permissions = 1 << 24
-	PermUseVAD                Permissions = 1 << 25
-	PermChangeNickname        Permissions = 1 << 26
-	PermManageNicknames       Permissions = 1 << 27
-	PermManageRoles           Permissions = 1 << 28
-	PermManageWebhooks        Permissions = 1 << 29
-	PermManageExpressions     Permissions = 1 << 30
-	PermManageThreads         Permissions = 1 << 34
-	PermCreatePublicThreads   Permissions = 1 << 35
-	PermCreatePrivateThreads  Permissions = 1 << 36
-	PermUseExternalStickers   Permissions = 1 << 37
-	PermSendMessagesInThreads Permissions = 1 << 38
-	PermModerateMembers       Permissions = 1 << 40
-	PermCreateExpressions     Permissions = 1 << 43
-	PermPinMessages           Permissions = 1 << 51
-	PermBypassSlowmode        Permissions = 1 << 52
-	PermUpdateRTCRegion       Permissions = 1 << 53
-	PermViewChannelMembers    Permissions = 1 << 54
+	PermCreateInstantInvite      Permissions = 1 << 0
+	PermKickMembers              Permissions = 1 << 1
+	PermBanMembers               Permissions = 1 << 2
+	PermAdministrator            Permissions = 1 << 3
+	PermManageChannels           Permissions = 1 << 4
+	PermManageGuild              Permissions = 1 << 5
+	PermAddReactions             Permissions = 1 << 6
+	PermViewAuditLog             Permissions = 1 << 7
+	PermPrioritySpeaker          Permissions = 1 << 8
+	PermStream                   Permissions = 1 << 9
+	PermViewChannel              Permissions = 1 << 10
+	PermSendMessages             Permissions = 1 << 11
+	PermSendTTSMessages          Permissions = 1 << 12
+	PermManageMessages           Permissions = 1 << 13
+	PermEmbedLinks               Permissions = 1 << 14
+	PermAttachFiles              Permissions = 1 << 15
+	PermReadMessageHistory       Permissions = 1 << 16
+	PermMentionEveryone          Permissions = 1 << 17
+	PermUseExternalEmojis        Permissions = 1 << 18
+	PermConnect                  Permissions = 1 << 20
+	PermSpeak                    Permissions = 1 << 21
+	PermMuteMembers              Permissions = 1 << 22
+	PermDeafenMembers            Permissions = 1 << 23
+	PermMoveMembers              Permissions = 1 << 24
+	PermUseVAD                   Permissions = 1 << 25
+	PermChangeNickname           Permissions = 1 << 26
+	PermManageNicknames          Permissions = 1 << 27
+	PermManageRoles              Permissions = 1 << 28
+	PermManageWebhooks           Permissions = 1 << 29
+	PermManageExpressions        Permissions = 1 << 30
+	PermRequestToSpeak           Permissions = 1 << 32
+	PermManageThreads            Permissions = 1 << 34
+	PermCreatePublicThreads      Permissions = 1 << 35
+	PermCreatePrivateThreads     Permissions = 1 << 36
+	PermUseExternalStickers      Permissions = 1 << 37
+	PermSendMessagesInThreads    Permissions = 1 << 38
+	PermModerateMembers          Permissions = 1 << 40
+	PermUseSoundboard            Permissions = 1 << 42
+	PermCreateExpressions        Permissions = 1 << 43
+	PermUseExternalSounds        Permissions = 1 << 45
+	PermSendPolls                Permissions = 1 << 49
+	PermPinMessages              Permissions = 1 << 51
+	PermBypassSlowmode           Permissions = 1 << 52
+	PermUpdateRTCRegion          Permissions = 1 << 53
+	PermViewChannelMembers       Permissions = 1 << 54
+	PermModerateStage            Permissions = 1 << 55
+	PermSeeVotesOnAnonymousPolls Permissions = 1 << 56
 
 	// PermAll has every bit set. BasePermissions returns it for the guild owner
 	// and for members with PermAdministrator.
@@ -74,7 +80,9 @@ var permissionNames = map[Permissions]string{
 	PermManageThreads: "MANAGE_THREADS", PermCreatePublicThreads: "CREATE_PUBLIC_THREADS", PermCreatePrivateThreads: "CREATE_PRIVATE_THREADS",
 	PermUseExternalStickers: "USE_EXTERNAL_STICKERS", PermSendMessagesInThreads: "SEND_MESSAGES_IN_THREADS", PermModerateMembers: "MODERATE_MEMBERS",
 	PermCreateExpressions: "CREATE_EXPRESSIONS", PermPinMessages: "PIN_MESSAGES", PermBypassSlowmode: "BYPASS_SLOWMODE",
-	PermUpdateRTCRegion: "UPDATE_RTC_REGION", PermViewChannelMembers: "VIEW_CHANNEL_MEMBERS",
+	PermUpdateRTCRegion: "UPDATE_RTC_REGION", PermViewChannelMembers: "VIEW_CHANNEL_MEMBERS", PermRequestToSpeak: "REQUEST_TO_SPEAK",
+	PermUseSoundboard: "USE_SOUNDBOARD", PermUseExternalSounds: "USE_EXTERNAL_SOUNDS", PermSendPolls: "SEND_POLLS",
+	PermModerateStage: "MODERATE_STAGE", PermSeeVotesOnAnonymousPolls: "SEE_VOTES_ON_ANONYMOUS_POLLS",
 }
 
 // Has reports whether p contains every bit of perms.

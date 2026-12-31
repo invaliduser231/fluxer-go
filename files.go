@@ -31,9 +31,9 @@ func (f File) hasMeta() bool {
 // payload_json field and files as files[0], files[1] and so on, and decodes the
 // response into out. When any file has a title, description, flags, duration or
 // waveform, an attachments array with ids, filenames and those fields is added
-// to the payload; this only works when body encodes as a JSON object, otherwise
-// they are dropped. Without
-// files DoFiles behaves like Do. Retries follow the same rules as Do.
+// to the payload, or to the message of a NewPost. This only works when body encodes
+// as a JSON object, otherwise they are dropped. Without files DoFiles behaves like
+// Do. Retries follow the same rules as Do.
 func (c *Client) DoFiles(ctx context.Context, method, path string, body any, files []File, out any) error {
 	if len(files) == 0 {
 		return c.Do(ctx, method, path, body, out)
@@ -88,6 +88,14 @@ func withAttachments(body any, files []File) any {
 	for i, f := range files {
 		meta[i] = attachmentMeta{ID: i, Filename: f.Name, Title: f.Title, Description: f.Description, Flags: f.Flags, Duration: f.Duration, Waveform: f.Waveform}
 	}
-	fields["attachments"], _ = json.Marshal(meta)
+	list, _ := json.Marshal(meta)
+	if _, ok := body.(NewPost); ok {
+		message := map[string]json.RawMessage{}
+		_ = json.Unmarshal(fields["message"], &message)
+		message["attachments"] = list
+		fields["message"], _ = json.Marshal(message)
+		return fields
+	}
+	fields["attachments"] = list
 	return fields
 }

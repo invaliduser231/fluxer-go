@@ -23,11 +23,18 @@ const (
 	MessageThreadCreated        = 18
 	MessageReply                = 19
 	MessageThreadStarter        = 21
+	MessageStageStart           = 27
+	MessageStageEnd             = 28
+	MessageStageSpeaker         = 29
+	MessageStageRaiseHand       = 30
+	MessageStageTopic           = 31
+	MessagePollResult           = 46
 )
 
 // Message flags, used as bits in Message.Flags and MessageSend.Flags.
 // FlagFailedToMentionRolesInThread marks a thread message whose role mentions did not
-// reach every member of the roles.
+// reach every member of the roles, FlagStageEndedAutomatically a MessageStageEnd message of a
+// stage that ended on its own.
 const (
 	FlagCrossposted                  = 1 << 0
 	FlagIsCrosspost                  = 1 << 1
@@ -37,6 +44,7 @@ const (
 	FlagFailedToMentionRolesInThread = 1 << 8
 	FlagSuppressNotifications        = 1 << 12
 	FlagVoiceMessage                 = 1 << 13
+	FlagStageEndedAutomatically      = 1 << 24
 )
 
 // Message is a message in a channel. GuildID is empty for messages in DMs, and Member is
@@ -70,6 +78,7 @@ type Message struct {
 	Call              *CallInfo         `json:"call,omitempty"`
 	Nonce             string            `json:"nonce,omitempty"`
 	Thread            *Channel          `json:"thread,omitempty"`
+	Poll              *Poll             `json:"poll,omitempty"`
 }
 
 // MessageSnapshot is the copy of a forwarded message that Fluxer stores with
@@ -207,6 +216,13 @@ type MessageReference struct {
 	EmbedIndices  []int    `json:"embed_indices,omitempty"`
 }
 
+// Mention types for AllowedMentions.Parse.
+const (
+	ParseUsers    = "users"
+	ParseRoles    = "roles"
+	ParseEveryone = "everyone"
+)
+
 // AllowedMentions limits which mentions in a message notify anyone. Parse and RepliedUser
 // are always sent, even when nil or false.
 type AllowedMentions struct {
@@ -228,6 +244,7 @@ type MessageSend struct {
 	Attachments      []UploadedFile    `json:"attachments,omitempty"`
 	Flags            int               `json:"flags,omitempty"`
 	TTS              bool              `json:"tts,omitempty"`
+	Poll             *NewPoll          `json:"poll,omitempty"`
 	Nonce            string            `json:"nonce,omitempty"`
 }
 
@@ -238,23 +255,36 @@ func (m MessageSend) nonce() string { return m.Nonce }
 //
 // Setting Attachments or Uploads replaces the attachments of the message with the existing ones
 // listed in Attachments followed by the files in Uploads, so list every attachment that should
-// stay. EditMessageUploads fills Uploads.
+// stay. EditMessageUploads fills Uploads. EditWebhookMessage cannot change attachments.
+//
+// MessageSnapshots edits the attachments of a forward, one entry for each of
+// Message.MessageSnapshots.
 type MessageEdit struct {
-	Content         *string           `json:"content,omitempty"`
-	Embeds          *[]Embed          `json:"embeds,omitempty"`
-	AllowedMentions *AllowedMentions  `json:"allowed_mentions,omitempty"`
-	Flags           *int              `json:"flags,omitempty"`
-	Attachments     *[]AttachmentEdit `json:"-"`
-	Uploads         []UploadedFile    `json:"-"`
+	Content          *string           `json:"content,omitempty"`
+	Embeds           *[]Embed          `json:"embeds,omitempty"`
+	AllowedMentions  *AllowedMentions  `json:"allowed_mentions,omitempty"`
+	Flags            *int              `json:"flags,omitempty"`
+	MessageSnapshots []SnapshotEdit    `json:"message_snapshots,omitempty"`
+	Attachments      *[]AttachmentEdit `json:"-"`
+	Uploads          []UploadedFile    `json:"-"`
 }
 
-// AttachmentEdit keeps an existing attachment of an edited message. Title,
-// Description and Flags change it when non-nil.
+// AttachmentEdit keeps an existing attachment of an edited message. The other fields change it
+// when non-nil.
 type AttachmentEdit struct {
 	ID          string  `json:"id"`
+	Filename    *string `json:"filename,omitempty"`
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Flags       *int    `json:"flags,omitempty"`
+	Duration    *int    `json:"duration,omitempty"`
+	Waveform    *string `json:"waveform,omitempty"`
+}
+
+// SnapshotEdit changes the title or description of attachments in one snapshot of a forwarded
+// message.
+type SnapshotEdit struct {
+	Attachments []AttachmentEdit `json:"attachments,omitempty"`
 }
 
 // MarshalJSON encodes the edit, merging Attachments and Uploads into one attachments array.
@@ -404,6 +434,16 @@ func (c *Client) DeleteAttachment(ctx context.Context, channelID, messageID, att
 func (c *Client) Crosspost(ctx context.Context, channelID, messageID string) (*Message, error) {
 	var msg Message
 	return &msg, c.Do(ctx, http.MethodPost, messagesPath(channelID)+"/"+messageID+"/crosspost", nil, &msg)
+}
+
+// PurgePersonalNotes deletes every message in the personal notes channel of the current user and
+// returns their number. It cannot be used on other channels.
+func (c *Client) PurgePersonalNotes(ctx context.Context, channelID string) (int, error) {
+	var r struct {
+		Deleted int `json:"deleted_count"`
+	}
+	err := c.Do(ctx, http.MethodPost, messagesPath(channelID)+"/purge", nil, &r)
+	return r.Deleted, err
 }
 
 // Typing shows the typing indicator for the current user in a channel.

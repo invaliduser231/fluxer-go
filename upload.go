@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 const maxUploadsPerPlan = 10
@@ -37,7 +39,7 @@ type UploadPlan struct {
 }
 
 // UploadedFile describes a file uploaded with Upload. Add it to
-// MessageSend.Attachments to attach the file to a message.
+// MessageSend.Attachments, or PostMessage.Attachments for a forum post, to attach the file.
 type UploadedFile struct {
 	ID             int    `json:"id"`
 	Filename       string `json:"filename"`
@@ -64,6 +66,9 @@ func contentType(f File) string {
 // finishes multipart uploads with POST /channels/{id}/attachments/complete. At
 // most 10 files are accepted per call. The content type is guessed from the file
 // extension, falling back to the data.
+//
+// Files of a multipart upload that fails are discarded. The instance needs
+// InstanceFeatures.PresignedAttachmentUploads.
 //
 // The PUT requests use the transport of the Client's HTTP client but neither its
 // timeout nor the Authorization header, so bound them with ctx.
@@ -92,13 +97,47 @@ func (c *Client) Upload(ctx context.Context, channelID string, files []File) ([]
 	if err := c.Do(ctx, http.MethodPost, channelPath(channelID)+"/attachments", req, &plan); err != nil {
 		return nil, err
 	}
-	type pending struct {
-		UploadFilename string `json:"upload_filename"`
-		UploadID       string `json:"upload_id"`
-	}
-	var multipart []pending
-	out := make([]UploadedFile, 0, len(plan.Attachments))
+	var multipart []pendingUpload
 	for _, p := range plan.Attachments {
+		if p.UploadMode == "multipart" {
+			multipart = append(multipart, pendingUpload{UploadFilename: p.UploadFilename, UploadID: p.UploadID})
+		}
+	}
+	out, err := c.transfer(ctx, plan.Attachments, files)
+	if err != nil {
+		c.abortUploads(ctx, channelID, multipart)
+		return nil, err
+	}
+	if len(multipart) > 0 {
+		body := map[string][]pendingUpload{"uploads": multipart}
+		if err := c.Do(ctx, http.MethodPost, channelPath(channelID)+"/attachments/complete", body, nil); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+type pendingUpload struct {
+	UploadFilename string `json:"upload_filename"`
+	UploadID       string `json:"upload_id"`
+}
+
+// abortUploads discards the parts of multipart uploads that did not finish. Storage drops them
+// after a while anyway, so a failure is not reported.
+func (c *Client) abortUploads(ctx context.Context, channelID string, uploads []pendingUpload) {
+	if len(uploads) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	body := map[string][]pendingUpload{"uploads": uploads}
+	_ = c.Do(ctx, http.MethodPost, channelPath(channelID)+"/attachments/abort", body, nil)
+}
+
+// transfer sends every file as its plan says.
+func (c *Client) transfer(ctx context.Context, plans []UploadPlan, files []File) ([]UploadedFile, error) {
+	out := make([]UploadedFile, 0, len(plans))
+	for _, p := range plans {
 		if p.ID < 0 || p.ID >= len(files) {
 			return nil, fmt.Errorf("fluxer: upload plan names unknown file %d", p.ID)
 		}
@@ -122,7 +161,6 @@ func (c *Client) Upload(ctx context.Context, channelID string, files []File) ([]
 					return nil, err
 				}
 			}
-			multipart = append(multipart, pending{UploadFilename: p.UploadFilename, UploadID: p.UploadID})
 		default:
 			return nil, fmt.Errorf("fluxer: unknown upload mode %q", p.UploadMode)
 		}
@@ -134,19 +172,26 @@ func (c *Client) Upload(ctx context.Context, channelID string, files []File) ([]
 	if len(out) != len(files) {
 		return nil, fmt.Errorf("fluxer: upload plan covers %d of %d files", len(out), len(files))
 	}
-	if len(multipart) > 0 {
-		body := map[string][]pending{"uploads": multipart}
-		if err := c.Do(ctx, http.MethodPost, channelPath(channelID)+"/attachments/complete", body, nil); err != nil {
-			return nil, err
-		}
-	}
 	return out, nil
 }
 
+// put uploads data to a presigned URL, trying again after transport errors and 5xx answers.
 func (c *Client) put(ctx context.Context, target, contentType string, data []byte) error {
+	for attempt := 0; ; attempt++ {
+		again, err := c.putOnce(ctx, target, contentType, data)
+		if !again || attempt >= c.MaxRetries {
+			return err
+		}
+		if err := sleep(ctx, time.Second<<attempt); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *Client) putOnce(ctx context.Context, target, contentType string, data []byte) (again bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.ContentLength = int64(len(data))
 	if contentType != "" {
@@ -156,14 +201,40 @@ func (c *Client) put(ctx context.Context, target, contentType string, data []byt
 	client := &http.Client{Transport: c.httpClient().Transport}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return ctx.Err() == nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("fluxer: upload failed with %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
+		return resp.StatusCode >= 500, fmt.Errorf("fluxer: upload failed with %d: %s", resp.StatusCode, bytes.TrimSpace(msg))
 	}
-	return nil
+	return false, nil
+}
+
+// OpenMedia opens an attachment or proxied media URL for reading. The token is only sent when the
+// URL points at the API, as attachment URLs do on an instance with
+// InstanceFeatures.ProxyAttachmentsThroughAPI. The caller closes the reader. Like for Upload, only
+// ctx bounds the time it takes.
+func (c *Client) OpenMedia(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.UserAgent)
+	if c.Token != "" && strings.HasPrefix(rawURL, strings.TrimSuffix(c.BaseURL, "/")+"/") {
+		req.Header.Set("Authorization", "Bot "+c.Token)
+	}
+	client := &http.Client{Transport: c.httpClient().Transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, apiError(resp, data)
+	}
+	return resp.Body, nil
 }
 
 // SendMessageUploads uploads files with Upload and sends m to channelID with

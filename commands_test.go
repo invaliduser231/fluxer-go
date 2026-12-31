@@ -98,8 +98,8 @@ func TestSubscribeThreads(t *testing.T) {
 	runSession(t, s)
 	<-ready
 
-	on, none := true, []string{}
-	if err := s.Subscribe(context.Background(), map[string]fluxer.GuildSubscription{"3": {Threads: &on, ThreadMemberLists: &none}}); err != nil {
+	on := true
+	if err := s.Subscribe(context.Background(), map[string]fluxer.GuildSubscription{"3": {Threads: &on, ThreadMemberLists: []string{}}}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "lazy request", func() bool { return len(srv.Stats().Commands) > 0 })

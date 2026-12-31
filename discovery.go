@@ -15,26 +15,44 @@ type DiscoveryCategory struct {
 }
 
 // DiscoveryGuild is a guild as it appears in discovery listings. CategoryType is a
-// DiscoveryCategory ID.
+// DiscoveryCategory ID. VisitsEnabled reports whether the guild can be visited without joining.
 type DiscoveryGuild struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Icon            string   `json:"icon,omitempty"`
-	Banner          string   `json:"banner,omitempty"`
-	Description     string   `json:"description,omitempty"`
-	CategoryType    int      `json:"category_type"`
-	PrimaryLanguage string   `json:"primary_language,omitempty"`
-	CustomTags      []string `json:"custom_tags,omitempty"`
-	MemberCount     int      `json:"member_count"`
-	OnlineCount     int      `json:"online_count"`
-	Features        []string `json:"features,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Icon              string   `json:"icon,omitempty"`
+	Banner            string   `json:"banner,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	CategoryType      int      `json:"category_type"`
+	PrimaryLanguage   string   `json:"primary_language,omitempty"`
+	CustomTags        []string `json:"custom_tags,omitempty"`
+	MemberCount       int      `json:"member_count"`
+	OnlineCount       int      `json:"online_count"`
+	Features          []string `json:"features,omitempty"`
+	BadgeIDs          []string `json:"badge_ids,omitempty"`
+	VerificationLevel int      `json:"verification_level"`
+	VisitsEnabled     bool     `json:"visits_enabled,omitempty"`
 }
 
 // DiscoveryResult is one page of SearchDiscovery results and the total number of matches.
+// CategoryCounts has the matches per category without the category filter.
 type DiscoveryResult struct {
-	Guilds []DiscoveryGuild `json:"guilds"`
-	Total  int              `json:"total"`
+	Guilds         []DiscoveryGuild         `json:"guilds"`
+	Total          int                      `json:"total"`
+	CategoryCounts []DiscoveryCategoryCount `json:"category_counts"`
 }
+
+// DiscoveryCategoryCount is the number of matches in one discovery category.
+type DiscoveryCategoryCount struct {
+	CategoryType int `json:"category_type"`
+	Count        int `json:"count"`
+}
+
+// Sort orders for DiscoverySearch.SortBy.
+const (
+	DiscoverySortMembers   = "member_count"
+	DiscoverySortOnline    = "online_count"
+	DiscoverySortRelevance = "relevance"
+)
 
 // DiscoverySearch filters SearchDiscovery. Empty strings and zero Limit and Offset are
 // not sent. Category is a pointer so that category 0 can be requested; nil means any.
@@ -48,11 +66,20 @@ type DiscoverySearch struct {
 	Offset   int
 }
 
+// Statuses for DiscoveryApplication.Status.
+const (
+	DiscoveryPending  = "pending"
+	DiscoveryApproved = "approved"
+	DiscoveryRejected = "rejected"
+	DiscoveryRemoved  = "removed"
+)
+
 // DiscoveryApplication is a guild's request to be listed in discovery. When passed to
 // ApplyForDiscovery only Description, CategoryType, PrimaryLanguage and CustomTags are
 // used; the rest is filled in by the server.
 type DiscoveryApplication struct {
 	GuildID         string     `json:"guild_id,omitempty"`
+	GuildNSFWLevel  *int       `json:"guild_nsfw_level,omitempty"`
 	Status          string     `json:"status,omitempty"`
 	Description     string     `json:"description"`
 	CategoryType    int        `json:"category_type"`
