@@ -80,7 +80,7 @@ func handle(ctx context.Context, client *fluxer.Client, cache *state.Cache, m *f
 
 ## The parts
 
-**Client** sends REST requests. It waits when Fluxer says a rate limit is exhausted and retries requests that are safe to repeat. `Reply`, `SendMessage` and `EditMessage` are three of about 160 calls.
+**Client** sends REST requests. It waits when Fluxer says a rate limit is exhausted and retries requests that are safe to repeat. `Reply`, `SendMessage` and `EditMessage` are three of nearly 200 calls.
 
 **Session** holds the gateway connection. `Run` blocks until the context ends. When the connection drops, it reconnects and resumes, so you get the events you missed. It only gives up when retrying can't help, for example with `fluxer.ErrInvalidToken`.
 

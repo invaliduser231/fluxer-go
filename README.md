@@ -2,19 +2,19 @@
 
 # fluxer-go
 
-Go library for the [Fluxer](https://fluxer.app) API: REST client, gateway, typed events, a state cache and voice over LiveKit.
+Go library for the [Fluxer](https://fluxer.app) API: REST client, gateway, typed events, a state cache and voice on LiveKit and the Fluxer voice server.
 
 ```
 go get github.com/invaliduser231/fluxer-go
 ```
 
-The voice support lives in its own module so the WebRTC dependencies stay out of bots that do not need them:
+The voice support lives in its own module so the WebRTC and QUIC dependencies stay out of bots that do not need them:
 
 ```
 go get github.com/invaliduser231/fluxer-go/voice
 ```
 
-Requires Go 1.26 or newer. The API is not stable before 1.0.
+Requires Go 1.26 or newer, 1.27 for the voice module. The API is not stable before 1.0.
 
 Guides are at [invaliduser231.github.io/fluxer-go](https://invaliduser231.github.io/fluxer-go/), the API reference is on [pkg.go.dev](https://pkg.go.dev/github.com/invaliduser231/fluxer-go).
 
@@ -28,7 +28,7 @@ Questions, help and release announcements are in the [fluxer-go community](https
 | `fluxer/state` | Cache fed by gateway events, with policies, old values, a message cache, member chunking and REST fallback |
 | `fluxer/state/redis` | Redis storage for the cache |
 | `fluxer/fluxertest` | Fake Fluxer server with REST routes and a gateway for tests |
-| `fluxer/voice` | Joining voice channels, playing Ogg Opus, publishing and receiving tracks |
+| `fluxer/voice` | Joining voice channels, stages and calls, sending and receiving audio, cameras and screen shares, end-to-end encryption |
 
 ## A small bot
 
@@ -46,11 +46,11 @@ session := &fluxer.Session{Token: client.Token, Handler: router.Handle}
 log.Fatal(session.Run(ctx))
 ```
 
-`Session.Run` keeps the connection alive until the context ends. It resumes after drops, identifies again when a session cannot be resumed and returns only for errors that a reconnect cannot fix, such as `fluxer.ErrInvalidToken`, a `*fluxer.BanError` or the close codes 4002 and 4010 to 4012.
+`Session.Run` keeps the connection alive until the context ends. It resumes after drops, identifies again when a session cannot be resumed and returns only for errors that a reconnect cannot fix, such as `fluxer.ErrInvalidToken`, a `*fluxer.BanError` or the close codes 4010 to 4012.
 
 Handlers run on the gateway goroutine. Start a goroutine for anything that waits on the network.
 
-A complete example is in [examples/ping](examples/ping).
+A complete example is in [examples/ping](examples/ping). Coming from 0.2? The [upgrade guide](https://invaliduser231.github.io/fluxer-go/start/upgrading/) lists what changed.
 
 ## REST
 
@@ -137,7 +137,7 @@ if perms.Has(fluxer.PermSendMessages | fluxer.PermEmbedLinks) {
 }
 ```
 
-The cache keeps guilds, channels, threads, roles, members, users, presences, voice states, emojis, stickers and the last messages of each channel. Every entity can be switched off, and members, channels and messages can be filtered with policies:
+The cache keeps guilds, channels, threads, roles, members, users, presences, voice states, emojis, stickers, soundboard sounds, live stages and the last messages of each channel. Every entity can be switched off, and members, channels and messages can be filtered with policies:
 
 ```go
 cache := state.New(
@@ -244,11 +244,13 @@ Without `Count` the recommendation from `GET /gateway/bot` is used. `shards.ForG
 
 ## Voice
 
-Fluxer runs voice through LiveKit. The voice package sends the voice state update, waits for the grant and connects to the LiveKit room.
+Fluxer runs a call on LiveKit or on its own voice server, which is being rolled out, and picks one per call. The voice package joins both and works the same on either. Calls on the Fluxer voice server are end-to-end encrypted without cgo or extra setup.
 
 ```go
 manager := voice.NewManager(session, router)
-conn, err := manager.Join(ctx, guildID, channelID, voice.Options{SelfDeaf: true})
+conn, err := manager.Join(ctx, guildID, channelID, voice.Options{
+	OnTrack: func(t *voice.Track) { go record(t) },
+})
 if err != nil {
 	return err
 }
@@ -268,9 +270,11 @@ if err := cmd.Start(); err != nil {
 err = conn.Play(ctx, out)
 ```
 
-`conn.OpusTrack` publishes a track that takes Opus frames directly, `voice.Options.OnTrack` receives the tracks of other participants and `voice.Options.OnDisconnect` reports a dropped media connection. `Move`, `SetMute` and `SetDeaf` change the connection without leaving. A refused join returns a `*fluxer.GatewayError`, for example with the code `fluxer.VoiceChannelFull`.
+`conn.OpusTrack` takes Opus packets directly. `voice.Options.OnTrack` receives what others send, `Track.ReadFrame` returns the decrypted frames and `voice.NewOggWriter` records them. `StartVideo` turns on a camera, `StartStream` and `WatchStream` share and watch screens. `Move`, `SetMute` and `SetDeaf` change the connection without leaving.
 
-See [voice/examples/play](voice/examples/play).
+The connection comes back by itself after a dropped network or a restarted voice server, and open tracks continue. `voice.Options.OnDisconnect` reports a connection that is lost for good. A refused join returns a `*fluxer.GatewayError`, for example with the code `fluxer.VoiceChannelFull`.
+
+See [voice/examples/play](voice/examples/play) and the [voice guide](https://invaliduser231.github.io/fluxer-go/guides/voice/).
 
 ## Webhooks
 

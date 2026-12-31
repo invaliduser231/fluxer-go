@@ -97,6 +97,16 @@ client.AddReaction(ctx, channelID, msgID, "coin:1189375284394692800")
 
 `Emoji.APIName()` and `ReactionEmoji.APIName()` give you that form from an emoji you already have.
 
+## Polls
+
+```go
+poll := &fluxer.NewPoll{Question: fluxer.PollQuestion{Text: "Pizza or pasta?"}, Duration: 24}
+poll.AddAnswer("Pizza", nil).AddAnswer("Pasta", nil)
+msg, err := client.SendMessage(ctx, channelID, fluxer.MessageSend{Poll: poll})
+```
+
+`Duration` is in hours. Votes arrive as `MessagePollVoteAdd` and `MessagePollVoteRemove`, and `PollVoters` lists who picked an answer. `EndPoll` closes a poll early. Bots can't vote.
+
 ## Files
 
 Small files go straight into the message as multipart parts:

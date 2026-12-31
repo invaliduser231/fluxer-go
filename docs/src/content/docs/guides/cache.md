@@ -3,7 +3,7 @@ title: The cache
 description: Keeping guilds, members, messages and voice states in memory, with policies, old values, chunking and REST fallback.
 ---
 
-The `state` package builds a picture of everything your bot can see from the gateway events: guilds, channels, threads, roles, members, users, presences, voice states, emojis, stickers and the last messages of each channel.
+The `state` package builds a picture of everything your bot can see from the gateway events: guilds, channels, threads, roles, members, users, presences, voice states, emojis, stickers, soundboard sounds, live stages and the last messages of each channel.
 
 ```go
 cache := state.New()
@@ -64,7 +64,7 @@ cache := state.New(
 )
 ```
 
-Edits replace the stored message, reactions update its counts, and deletes remove it. `Messages` reads the history back:
+Edits replace the stored message, reactions and poll votes update its counts, and deletes remove it. `Messages` reads the history back:
 
 ```go
 recent := cache.Messages(channelID, fluxer.MessageQuery{Limit: 20})
@@ -135,7 +135,7 @@ m, err := resolver.Member(ctx, guildID, userID)
 perms, err := resolver.Permissions(ctx, guildID, channelID, userID)
 ```
 
-`Resolver.Permissions` fetches the guild, roles, member and channel if needed, which makes it safe to call from a command handler without knowing what is cached.
+`Resolver.StageInstance` and `Resolver.SoundboardSounds` work the same way. `Resolver.Permissions` fetches the guild, roles, member and channel if needed, which makes it safe to call from a command handler without knowing what is cached.
 
 ## Helpers
 
@@ -144,6 +144,8 @@ perms, err := resolver.Permissions(ctx, guildID, channelID, userID)
 | `HighestRole`, `CanManageMember`, `CanManageRole` | Role hierarchy as Fluxer applies it: higher position wins, on equal positions the older role. |
 | `FindMember`, `RoleByName`, `ChannelByName`, `EmojiByName` | Lookups for commands that take names. `FindMember` matches username, `name#0042`, nick and display name, and falls back to a prefix. |
 | `VoiceMembers`, `VoiceChannel`, `VoiceStates` | Who is in which voice channel. |
+| `StageInstance`, `StageSpeakers`, `StageRequests`, `StageCounts` | The live stage of a channel, who speaks and who raised a hand. |
+| `SoundboardSounds`, `SoundboardSoundByName` | Sounds of a guild. |
 | `SelfMember`, `Self` | The bot itself. |
 | `EachGuild`, `EachMember`, `EachMessage` | Iterators. |
 | `Stats` | Counts per kind and resolver hits and misses. |

@@ -18,7 +18,7 @@ shards := &fluxer.Shards{
 log.Fatal(shards.Run(ctx))
 ```
 
-`Run` starts one session per shard and stops all of them when one fails for good. Without `Count` it asks `GET /gateway/bot`, which currently always recommends one shard, so set the count yourself once you grow.
+`Run` starts one session per shard and stops all of them when one fails for good. Without `Count` it asks `GET /gateway/bot` for the recommendation, which is one shard per 1,000 guilds. Set the count yourself if you expect to grow before the next restart.
 
 A guild belongs to shard `(guild_id >> 22) % count`. `fluxer.ShardFor` computes that, and `shards.ForGuild(guildID)` gives you the session to send commands for a guild:
 

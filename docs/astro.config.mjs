@@ -23,6 +23,7 @@ export default defineConfig({
 						{ label: 'Overview', link: '/' },
 						{ slug: 'start/installation' },
 						{ slug: 'start/first-bot' },
+						{ slug: 'start/upgrading' },
 					],
 				},
 				{
@@ -35,6 +36,7 @@ export default defineConfig({
 						{ slug: 'guides/cache' },
 						{ slug: 'guides/redis' },
 						{ slug: 'guides/voice' },
+						{ slug: 'guides/stages' },
 						{ slug: 'guides/webhooks' },
 						{ slug: 'guides/oauth2' },
 						{ slug: 'guides/instances' },

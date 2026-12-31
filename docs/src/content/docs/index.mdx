@@ -3,7 +3,7 @@ title: fluxer-go
 description: Go library for the Fluxer API.
 ---
 
-fluxer-go talks to [Fluxer](https://fluxer.app) from Go: the REST API, the gateway, voice over LiveKit, and a cache that keeps guilds, members and messages around so your bot doesn't have to ask for them again.
+fluxer-go talks to [Fluxer](https://fluxer.app) from Go: the REST API, the gateway, voice, and a cache that keeps guilds, members and messages around so your bot doesn't have to ask for them again.
 
 ```sh
 go get github.com/invaliduser231/fluxer-go
@@ -46,7 +46,8 @@ func main() {
 - A gateway session that resumes after drops, optional zstd compression and sharding
 - Typed events and a small router
 - A cache with policies, old values for updates, member chunking and Redis storage
-- Voice: join a channel and play Ogg Opus or your own Opus frames
+- Voice on both of Fluxer's voice systems: play and record audio, cameras, screen shares, stages, end-to-end encryption
+- Polls, the soundboard, threads and forums
 - Webhooks, OAuth2, self-hosted instances and bots that run on several instances
 - `fluxertest`, a fake Fluxer server for your tests
 

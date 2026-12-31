@@ -42,4 +42,6 @@ if !cache.CanManageMember(guildID, cache.Self().ID, targetID) {
 - `PermPinMessages` is separate from `PermManageMessages`.
 - `PermBypassSlowmode` lets a member ignore slowmode.
 - `PermViewChannelMembers` controls who sees the member list of a channel.
+- `PermSendPolls`, `PermUseSoundboard`, `PermRequestToSpeak` and `PermModerateStage` belong to polls, the soundboard and stages.
+- `PermSeeVotesOnAnonymousPolls` shows who voted in an anonymous poll.
 - In guilds that require two-factor authentication, moderation permissions only work for accounts with 2FA. A bot whose owner has no 2FA gets `TWO_FACTOR_REQUIRED`.

@@ -19,12 +19,14 @@ if errors.As(err, &apiErr) {
 
 ```go
 switch fluxer.ErrorCode(err) {
-case "MISSING_PERMISSIONS":
+case fluxer.CodeMissingPermissions:
 	// the bot lacks a permission or its role is too low
-case "UNKNOWN_MESSAGE":
+case fluxer.CodeUnknownMessage:
 	// already deleted
 }
 ```
+
+The codes a bot is likely to meet are constants that start with `fluxer.Code`. Compare with a string for any other. `apiErr.Body` has the raw response for the few codes that bring extra fields.
 
 Validation failures carry the offending fields in `apiErr.Errors`, each with a path like `embeds.0.title`.
 
@@ -44,4 +46,4 @@ After a 401 the client marks its token as rejected and fails every later call wi
 
 ## Slowmode
 
-A send into a channel with slowmode can fail with `SLOWMODE_RATE_LIMITED`. That is not a bucket limit and is not retried. Bots with `PermBypassSlowmode` are exempt.
+A send into a channel with slowmode can fail with `fluxer.CodeSlowmodeRateLimited`. That is not a bucket limit and is not retried. `apiErr.RetryAfter` says how long to wait. Bots with `PermBypassSlowmode` are exempt.

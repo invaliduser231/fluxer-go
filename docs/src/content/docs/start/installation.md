@@ -13,13 +13,15 @@ That one module covers REST, the gateway, events, the cache and the test server.
 
 | Module | Add it when you |
 | --- | --- |
-| `github.com/invaliduser231/fluxer-go/voice` | want to join voice channels. It brings the LiveKit SDK and Pion WebRTC. |
+| `github.com/invaliduser231/fluxer-go/voice` | want to join voice channels. It needs Go 1.27 and brings the LiveKit SDK, Pion WebRTC and quic-go. |
 | `github.com/invaliduser231/fluxer-go/state/redis` | want several processes to share one cache. |
 
 ```sh
 go get github.com/invaliduser231/fluxer-go/voice
 go get github.com/invaliduser231/fluxer-go/state/redis
 ```
+
+Coming from 0.2? [Upgrading](/fluxer-go/start/upgrading/) lists what changed.
 
 ## A bot token
 

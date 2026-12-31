@@ -36,7 +36,31 @@ user, err := o.User(r.Context(), token.AccessToken)
 
 The redirect URI must match the one registered for the application exactly, trailing slash included.
 
-Access tokens expire after `token.ExpiresIn` seconds. `o.Refresh` trades the refresh token for a new pair, `o.Revoke` ends a token, and `o.Introspect` reports whether one is still active.
+Access tokens expire after `token.ExpiresIn` seconds. `o.Refresh` trades the refresh token for a new pair, `o.Revoke` ends an access token, `o.RevokeRefresh` a refresh token, and `o.Introspect` reports whether one is still active.
+
+Set `Prompt: fluxer.PromptNone` to skip the consent screen for people who already agreed.
+
+## Reading the account
+
+What a token may read depends on its scopes:
+
+| Call | Scope |
+| --- | --- |
+| `o.User` | `identify`, plus `email` for the address |
+| `o.Guilds`, `o.Guild`, `o.Roles` | `guilds` |
+| `o.Connections` | `connections` |
+| `o.Authorization` | none, it describes the token itself |
+
+A dashboard usually lists the guilds the user may manage:
+
+```go
+guilds, err := o.Guilds(ctx, token.AccessToken, fluxer.GuildQuery{})
+for _, g := range guilds {
+	if g.Permissions.Has(fluxer.PermManageGuild) {
+		...
+	}
+}
+```
 
 ## Inviting a bot
 
@@ -44,4 +68,13 @@ Access tokens expire after `token.ExpiresIn` seconds. `o.Refresh` trades the ref
 link := fluxer.BotInviteURL("", clientID, fluxer.PermSendMessages|fluxer.PermManageMessages, "")
 ```
 
-The last argument preselects a guild.
+The last argument preselects a guild. `fluxer.BotInvite` has the remaining options, such as a fixed guild or a redirect after the invite:
+
+```go
+link := fluxer.BotInvite{
+	ClientID:    clientID,
+	Permissions: fluxer.PermSendMessages,
+	GuildID:     guildID,
+	LockGuild:   true,
+}.URL("")
+```

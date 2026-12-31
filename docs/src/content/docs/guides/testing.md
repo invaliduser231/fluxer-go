@@ -42,6 +42,26 @@ srv.AddMember("3", fluxer.Member{User: &fluxer.User{ID: "7", Username: "anna"}})
 srv.AddMessage(fluxer.Message{ID: "50", ChannelID: "30", Content: "hello"})
 ```
 
+## Voice, stages and polls
+
+The fake answers voice joins with a grant and tracks who is where. Replace the media part of the voice module with your own `Room`:
+
+```go
+manager := voice.NewManager(session, router)
+manager.Connect = func(ctx context.Context, g voice.Grant, o voice.Options, closed func(error, bool)) (voice.Room, error) {
+	return &fakeRoom{}, nil
+}
+```
+
+| Call | Effect |
+| --- | --- |
+| `VoiceStates()`, `SetVoiceState(v)` | Reads and sets who is in voice. |
+| `SetFluxerVoice(true)` | Grants point to the Fluxer voice server instead of LiveKit. |
+| `RenewVoiceGrants()`, `LoseVoiceServer()` | Sends new grants, or takes the voice server away. |
+| `Vote(channelID, messageID, answerID, users...)` | Lets users vote in a poll your bot sent. |
+| `Stage(channelID)` | The live stage of a channel. |
+| `SetSoundboardSounds(guildID, sounds...)`, `PlayedSounds(channelID)` | Seeds sounds and lists what your bot played. |
+
 ## Failures
 
 The interesting tests are the ones where Fluxer misbehaves:
@@ -54,7 +74,10 @@ The interesting tests are the ones where Fluxer misbehaves:
 | `Drop()` | Cuts all gateway connections without a close frame. |
 | `RequestReconnect()` | Sends a reconnect request, as during a Fluxer deploy. |
 | `InvalidateSessions()` | Forgets all sessions, so the next resume fails. |
+| `CloseConnections(code, reason)` | Closes all gateway connections with a close code. |
+| `LimitNextIdentify(wait)` | Answers the next identify with a rate limit. |
 | `RefuseNextVoice(code)` | Refuses the next voice join with a gateway error. |
+| `QueueNextVoice(wait)` | Puts the next join to a stage in the queue. |
 | `Ban(code, until)` | Answers every request as if the IP were banned. |
 
 Patterns are the ones from `net/http`, like `"POST /v1/channels/{channel}/messages"`.

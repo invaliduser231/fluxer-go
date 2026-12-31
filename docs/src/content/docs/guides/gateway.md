@@ -23,8 +23,10 @@ It returns early only when another attempt can't succeed:
 | --- | --- |
 | `fluxer.ErrInvalidToken` | Fluxer rejected the token. |
 | `*fluxer.BanError` | The IP address is banned. `Until` says for how long. |
-| `*fluxer.CloseError` with 4002, 4010, 4011 or 4012 | The payload, shard or API version is wrong. 4011 means the bot needs more shards. |
-| `*fluxer.CloseError` with 4001, 4003 or 4005 | The session sent something Fluxer doesn't accept at that point. This is a bug, either in your code or in fluxer-go. |
+| `*fluxer.CloseError` with 4010, 4011 or 4012 | The shard or API version is wrong. 4011 means the bot needs more shards. |
+| `*fluxer.CloseError` with 4001, 4002 or 4005 | Fluxer didn't accept the identify. This is a bug, either in your code or in fluxer-go. After `READY`, `Run` reconnects on these codes. |
+
+Fluxer takes six session starts per shard in a minute. After that the session waits as long as Fluxer asks for.
 
 ## Options
 
@@ -33,11 +35,12 @@ It returns early only when another attempt can't succeed:
 - `IgnoredEvents` tells Fluxer not to send those events at all. That is cheaper than dropping them yourself.
 - `Presence` is the status the session starts with.
 - `Shard` and `Pacer` are set by [`fluxer.Shards`](/fluxer-go/guides/sharding/); you rarely touch them yourself.
-- `Flags` takes `fluxer.FlagDebounceMessageReactions` and `fluxer.FlagChannelThreads`.
+- `Flags` takes the `fluxer.Flag` constants, for example `fluxer.FlagDebounceMessageReactions` or `fluxer.FlagChannelThreads`.
+- `Properties` describes the client. Set `Properties.E2EECapable` when the bot uses the [voice module](/fluxer-go/guides/voice/).
 
 ## Commands
 
-Commands need a ready connection and return `fluxer.ErrNotConnected` before that.
+Commands need a ready connection and return `fluxer.ErrNotConnected` before that. One over 16,384 bytes returns `fluxer.ErrCommandTooLarge`.
 
 ```go
 session.UpdateStatus(ctx, fluxer.StatusUpdate{Status: fluxer.StatusDND})
