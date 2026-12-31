@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+Only the voice module, `go get github.com/invaliduser231/fluxer-go/voice@v0.3.1`.
+
+- `Conn.Move` returns the `*fluxer.GatewayError` when Fluxer refuses the move; before, it waited until the context ended
+- `Conn.Move` gives up with `voice.ErrTimeout` after `Manager.Timeout`, like `Join`
+- Moving into a stage with a queue waits for its turn
+- A second `Move` while one is running returns an error
+
 ## 0.3.0
 
 The [upgrade guide](https://invaliduser231.github.io/fluxer-go/start/upgrading/) shows the breaking changes with code.
